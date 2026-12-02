@@ -149,7 +149,7 @@ def fit_ring(c, eps, lmin, dmax, cutl=None, slantl=None, amax=0.0, lat=None):
 
 
 def trace(m, eps=6.0, px=1.0, min_frac=0.002, lmin_screen=3.0, dmax_screen=6.0, cut_screen=12.0, slant_screen=40.0, spike_screen=3.0,
-          lat_screen=5.0):
+          lat_screen=5.0, needle_deg=0.0, eps_small=3.0):
     from shapely.geometry import Polygon
     n, lab, st, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
     if n > 1:
@@ -160,10 +160,14 @@ def trace(m, eps=6.0, px=1.0, min_frac=0.002, lmin_screen=3.0, dmax_screen=6.0, 
     lmin, dmax = max(2 * eps, lmin_screen * px), max(eps, dmax_screen * px)
     rings = []
     for c in cs:
-        r = fit_ring(c[:, 0, :], eps, lmin, dmax, cut_screen * px if cut_screen else None,
-                     slant_screen * px if slant_screen else None, (spike_screen * px) ** 2 if spike_screen else 0.0,
-                     lat_screen * px if lat_screen else None)
-        dp = np.round(clean_ring(snap_ring(cv2.approxPolyDP(c, eps, True)[:, 0, :], 6.0))).astype(int)
+        kw = (cut_screen * px if cut_screen else None, slant_screen * px if slant_screen else None,
+              (spike_screen * px) ** 2 if spike_screen else 0.0, lat_screen * px if lat_screen else None)
+        e = eps
+        r = fit_ring(c[:, 0, :], e, lmin, dmax, *kw)
+        if needle_deg and r is not None and len(r) >= 3 and _turn(np.asarray(r, float)).min() < needle_deg:
+            e = eps_small                            # a thin strip collapsed into a needle at eps: trace this ring finer
+            r = fit_ring(c[:, 0, :], e, max(2 * e, lmin_screen * px), dmax, *kw)
+        dp = np.round(clean_ring(snap_ring(cv2.approxPolyDP(c, e, True)[:, 0, :], 6.0))).astype(int)
         if r is not None:
             r = np.round(r).astype(int)
             ok = len(r) >= 3 and Polygon(r).is_valid and abs(Polygon(r).area - Polygon(dp).area) <= 0.1 * Polygon(dp).area + 50 \

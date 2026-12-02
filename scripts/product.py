@@ -8,6 +8,8 @@
                   outward (the real-sheet labels put the edge on the outer side of the stroke); rings under 5% of the mask
                   re-simplified at 0.1 x sqrt(their area) (simplify_small_rings, 2026-11-12); pieces under 5% of the mask whose
                   mean blended probability is < 0.6 dropped (drop_islands, 2026-11-14)
+    v4 (2026-12-02)  the jaggedness clean-up after that (see V4 below): guarded open-close of the mask, corner-aware tracing
+                  (linefit.py), polygon regularization (regularize.py)
 Numbers (gem2s-x, synth_progress 2026-11-11): valfix4 0.9511 / 1.06x the labeller's vertices, hf14fix4 0.9473 / 1.24x. Tuned on
 the real eval sheets; the scales and cell snap hold on gemdev, the 1 px offset is the opposite of Gemini's label convention.
 
@@ -222,14 +224,63 @@ def drop_islands(polys, P, total, max_frac=ISLANDS["max_frac"], pmin=ISLANDS["p"
     return keep or polys
 
 
-def product_polygons(maps, img, box, scaled_eps=False, small_rings=True, islands=True):
-    """maps: {scale: prob_u8 at that inference scale}; img: native BGR sheet; box: the reference (x, y, w, h), native px."""
+def clean_mask(m, P, px, k_open=4, k_close=8, pmax=0.75):
+    """Guarded open-close at screen size (k in screen px at fit-to-screen 2000 px; px = native px per screen px). Removes the
+    pieces of (mask - opening) whose mean P < pmax: the slivers a symbol / arc / text crossing an edge leaves, which traced into
+    spikes; confident thin parts (an acute roof tip) stay. Adds the pieces of (closing - mask) that touch at most one piece:
+    cracks get filled, separate pieces are never bridged."""
+    sq = lambda k: np.ones((k, k), np.uint8)
+    u = m.astype(np.uint8)
+    rem = u & (1 - cv2.morphologyEx(u, cv2.MORPH_OPEN, sq(max(3, int(round(k_open * px)) | 1))))
+    nl, lab, st, _ = cv2.connectedComponentsWithStats(rem)
+    if nl > 1:
+        mean = np.bincount(lab.ravel(), P.ravel(), nl) / np.maximum(1, st[:, 4])
+        drop = mean < pmax; drop[0] = False
+        u = u & ~drop[lab].astype(np.uint8)
+    add = cv2.morphologyEx(u, cv2.MORPH_CLOSE, sq(max(3, int(round(k_close * px)) | 1))) & (1 - u)
+    nl, lab, st, _ = cv2.connectedComponentsWithStats(add)
+    if nl > 1:
+        _, plab = cv2.connectedComponents(u)
+        for i in range(1, nl):
+            x, y, ww, hh = st[i, :4]
+            sl = (slice(max(0, y - 1), y + hh + 1), slice(max(0, x - 1), x + ww + 1))
+            near = cv2.dilate((lab[sl] == i).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+            if len(set(np.unique(plab[sl][near])) - {0}) <= 1:
+                u[sl][lab[sl] == i] = 1
+    return u.astype(bool)
+
+
+# PRODUCT_V4 (2026-12-02, the jaggedness campaign, scripts/pp_probe/jag.py; the user: no unreal jaggedness, mIoU as before).
+# Islands are decided on the v3 polygons; the kept mask is cleaned (clean_mask), traced corner-aware (linefit.trace: lines
+# fitted to the middle of each Douglas-Peucker run, vertices at their intersections, cut corners and leaning steps squared,
+# needle rings re-traced at 3 px), grown 1 px, small rings simplified, then regularized (regularize.regularize: sliver tips,
+# detours around symbols, near-level edges merged, near-straight runs straightened, sub-1.5-screen-px wobble, tiny holes).
+# Fake jags (label-free cut / slant / jog / spike not in the label) val 325 -> 33, HF14 252 -> 27, Gemini30 1658 -> 384;
+# mIoU 0.9503 -> 0.9511 / 0.9497 -> 0.9530 / 0.9131 -> 0.9136, accepted (human.py) 38 -> 39% / 40 -> 44% / 23 -> 23%.
+V4 = dict(clean=dict(k_open=4, k_close=8, pmax=0.75), trace=dict(needle_deg=20, eps_small=3.0),
+          reg=dict(sliver=8, detour=(30, 10), levels=(3, 40, 5), straight=(12, 2), wobble=1.5, minhole=4))
+SCREEN = 2000
+
+
+def product_polygons(maps, img, box, scaled_eps=False, small_rings=True, islands=True, v4=True):
+    """maps: {scale: prob_u8 at that inference scale}; img: native BGR sheet; box: the reference (x, y, w, h), native px.
+    v4=False: the v3 output (PRODUCT_V2 tracing, before the jaggedness clean-up)."""
     P = blend(maps, img.shape[:2])
     m = product_mask(P, img, box)
     total = max(1, int(m.sum()))
-    polys = offset_polys(mask_to_polygons(m, LOW_VERTEX["min_frac"], product_eps(img.shape[:2], scaled_eps)), PRODUCT_V2["offset"])
+    eps = product_eps(img.shape[:2], scaled_eps)
+    polys = offset_polys(mask_to_polygons(m, LOW_VERTEX["min_frac"], eps), PRODUCT_V2["offset"])
     polys = simplify_small_rings(polys, total) if small_rings else polys
-    return drop_islands(polys, P, total) if islands else polys
+    polys = drop_islands(polys, P, total) if islands else polys
+    if not v4:
+        return polys
+    import linefit, regularize
+    h, w = img.shape[:2]; px = max(h, w) / SCREEN
+    kept = cv2.dilate(rasterize(polys, (h, w)).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    mc = clean_mask(m & kept, P, px, **V4["clean"])
+    polys = offset_polys(linefit.trace(mc, eps, px, LOW_VERTEX["min_frac"], **V4["trace"]), PRODUCT_V2["offset"])
+    polys = simplify_small_rings(polys, total) if small_rings else polys
+    return regularize.regularize(polys, px, V4["reg"])
 
 
 def nverts(polys):
@@ -242,6 +293,7 @@ def main():
     ap.add_argument("maps")
     ap.add_argument("--out", default="")
     ap.add_argument("--scaled-eps", action="store_true", help="eps scaled with the sheet's size (product_eps; not the default)")
+    ap.add_argument("--v3", action="store_true", help="the v3 output (before the 2026-12-02 jaggedness clean-up)")
     a = ap.parse_args()
     sys.path.insert(0, str(Path(__file__).resolve().parent / "pp_probe"))
     import common
@@ -254,7 +306,7 @@ def main():
         for ref, cat, tgt, p4, box in qs:
             maps = {z: (p4 if z == 4096 else np.load(Path(a.maps) / f"{common.map_split(a.split)}_{z}" / "probs" /
                                                        f"{idx:03d}_{ref:03d}.npz")["prob"]) for z in SCALES}
-            polys = product_polygons(maps, img, box, scaled_eps=a.scaled_eps)
+            polys = product_polygons(maps, img, box, scaled_eps=a.scaled_eps, v4=not a.v3)
             m = rasterize(polys, img.shape[:2])
             rows.append({"sheet": idx, "q": ref, "iou": common.masked_iou(m, tgt, (idx, ref)), "vertices": nverts(polys),
                          "label_vertices": label_vertices(job[1], cat)})

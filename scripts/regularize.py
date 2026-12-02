@@ -125,17 +125,85 @@ def wobble(r, dev):
     return r
 
 
+def straighten(r, dmax, kmin=3, ratio=4.0, avgmax=None):
+    """A run of >= kmin edges whose vertices all lie within dmax of one horizontal (vertical) line, monotonic along it and
+    at least ratio x dmax long, becomes that line (length-weighted position); its two ends keep their other coordinate."""
+    r = np.asarray(r, float)
+    for k_ax in (1, 0):                              # 1: horizontal runs (y const), 0: vertical runs (x const)
+        changed = True
+        while changed and len(r) > 4:
+            changed = False
+            n = len(r); best = None
+            for i in range(n):
+                for L in range(min(n - 2, 40), kmin, -1):   # L = number of edges in the run (vertices i .. i+L)
+                    ids = [(i + t) % n for t in range(L + 1)]
+                    pts = r[ids]
+                    along = pts[:, 1 - k_ax]
+                    dif = np.diff(along)
+                    if not (np.all(dif >= -1) or np.all(dif <= 1)):
+                        continue
+                    if abs(along[-1] - along[0]) < ratio * dmax:
+                        continue
+                    seg = np.hypot(*np.diff(pts, axis=0).T)
+                    mids = (pts[1:, k_ax] + pts[:-1, k_ax]) / 2
+                    o = np.argsort(mids); cw = np.cumsum(seg[o])
+                    c = mids[o][np.searchsorted(cw, cw[-1] / 2)]      # length-weighted median level
+                    if np.max(np.abs(pts[:, k_ax] - c)) > dmax:
+                        continue
+                    if avgmax is not None:               # mean deviation along the run (area moved / run length)
+                        dev = (np.abs(mids - c) * np.abs(np.diff(along))).sum() / max(1e-9, abs(along[-1] - along[0]))
+                        if dev > avgmax:
+                            continue
+                    if np.ptp(pts[:, k_ax]) < 1.0:     # already straight
+                        break
+                    if best is None or L > best[1]:
+                        best = (i, L, c)
+                    break
+            if best is not None:
+                i, L, c = best
+                ids = [(i + t) % n for t in range(L + 1)]
+                a, b = r[ids[0]].copy(), r[ids[-1]].copy()
+                a[k_ax] = c; b[k_ax] = c
+                keep = [t for t in range(n) if t not in ids[1:-1]]
+                r2 = r.copy(); r2[ids[0]] = a; r2[ids[-1]] = b
+                r = r2[keep]; changed = True
+    return r
+
+
+def slivers(r, wmax, th=30.0):
+    """A vertex sharper than th deg whose two neighbours are within wmax of each other is the tip of a thin sliver (a real acute
+    corner, e.g. a roof eave, has its neighbours far apart along two long edges): delete it, repeatedly."""
+    r = np.asarray(r, float)
+    while len(r) > 3:
+        a = np.roll(r, 1, 0) - r; b = np.roll(r, -1, 0) - r
+        c = (a * b).sum(1) / np.maximum(1e-9, np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1))
+        ang = np.degrees(np.arccos(np.clip(c, -1, 1)))
+        base = np.hypot(*(np.roll(r, 1, 0) - np.roll(r, -1, 0)).T)
+        cand = np.flatnonzero((ang < th) & (base <= wmax))
+        if not len(cand):
+            break
+        r = np.delete(r, cand[np.argmin(ang[cand])], 0)
+    return r
+
+
 def regularize(polys, px, cfg):
     from shapely.geometry import Polygon
     out = []
+    amin = (cfg.get("minhole", 0) * px) ** 2
     for p in polys:
         rings = []
-        for r in [p["outer"]] + p["holes"]:
+        holes = [h for h in p["holes"] if abs(Polygon(h).area) >= amin] if amin else p["holes"]
+        for r in [p["outer"]] + holes:
             q = np.asarray(r, float)
+            if cfg.get("sliver"):
+                q = slivers(q, cfg["sliver"] * px)
             if cfg.get("detour"):
                 q = detours(q, cfg["detour"][0] * px, cfg["detour"][1] * px)
             if cfg.get("levels"):
                 q = levels(q, cfg["levels"][0] * px, cfg["levels"][1] * px, cfg["levels"][2] * px if len(cfg["levels"]) > 2 else None)
+            if cfg.get("straight"):
+                st = cfg["straight"] if isinstance(cfg["straight"], tuple) else (cfg["straight"], None)
+                q = straighten(q, st[0] * px, avgmax=st[1] * px if st[1] else None)
             if cfg.get("wobble"):
                 q = wobble(q, cfg["wobble"] * px)
             q = np.round(q).astype(int)

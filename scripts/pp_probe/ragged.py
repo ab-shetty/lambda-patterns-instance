@@ -91,11 +91,18 @@ def despike(th):
     return f
 
 
-def guarded(k, pmax=0.75, fill=True, kc=None):
+def guarded(k, pmax=0.75, fill=True, kc=None, needle=None):
     """open-close, but only remove pieces of (mask - opening) with mean P < pmax (slivers along symbols, not the confident
     acute tips of a roof), and only add pieces of (closing - mask) that do not join two separate pieces (no bridging)."""
     def f(m, px, P):
         n = max(3, int(round(k * px)) | 1); K = _sq(n); u = m.astype(np.uint8)
+        if needle:                                   # thin all along and long: a drawn line taken as region, whatever P
+            kn = max(3, int(round(needle[0] * px)) | 1)
+            thin = u & (1 - cv2.morphologyEx(u, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kn, kn))))
+            nl, lab, st, _ = cv2.connectedComponentsWithStats(thin)
+            if nl > 1:
+                long_ = np.maximum(st[:, 2], st[:, 3]) >= needle[1] * px; long_[0] = False
+                u = u & ~long_[lab].astype(np.uint8)
         rem = u & (1 - cv2.morphologyEx(u, cv2.MORPH_OPEN, K))
         nl, lab, st, _ = cv2.connectedComponentsWithStats(rem)
         if nl > 1:

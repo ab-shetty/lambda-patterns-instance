@@ -23,22 +23,26 @@ FC_TURN, FC_NEAR, FC_R = 20.0, 10.0, 4.0
 # ---------------------------------------------------------------- pipeline
 def pipeline(mp, img, box, cfg):
     h, w = img.shape[:2]; px = max(h, w) / human.SCREEN
+    if cfg.get("product"):
+        return product.product_polygons(mp, img, box)
     P = product.blend(mp, (h, w))
     m = product.product_mask(P, img, box)
     total = max(1, int(m.sum()))
     eps = product.product_eps((h, w))
     tr = cfg.get("trace", "dp")
     trace = TRACE[tr] if isinstance(tr, str) else (lambda m, eps, px, img, P, tr=tr: TRACE[tr[0]](m, eps, px, img, P, **tr[1]))
+    if cfg == {}:
+        return product.product_polygons(mp, img, box, v4=False)
     base = product.drop_islands(product.simplify_small_rings(
         offset_polys(mask_to_polygons(m, LOW_VERTEX["min_frac"], eps), PRODUCT_V2["offset"]), total), P, total)
     if not cfg.get("clean") and cfg.get("trace", "dp") in ("dp",) and not cfg.get("post"):
         return base
     if cfg.get("clean"):
         kept = cv2.dilate(rasterize(base, (h, w)).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
-        ko, kc, pm = cfg["clean"]
-        g = ragged.guarded(ko, pmax=pm, kc=kc)
+        ko, kc, pm = cfg["clean"][:3]
+        g = ragged.guarded(ko, pmax=pm, kc=kc, needle=cfg["clean"][3] if len(cfg["clean"]) > 3 else None)
         m = g(m & kept, px, P)
-        polys = offset_polys(trace(m, eps, px, img, P), cfg.get("offset", PRODUCT_V2["offset"]))
+        polys = offset_polys(trace(m, cfg.get("eps", eps), px, img, P), cfg.get("offset", PRODUCT_V2["offset"]))
         polys = product.simplify_small_rings(polys, total)
     else:
         polys = base if cfg.get("trace", "dp") in ("dp",) else product.drop_islands(product.simplify_small_rings(
@@ -76,6 +80,20 @@ VARIANTS = {
     "r_lev": {"clean": (4, 8, 0.75), "trace": "fit", "post": [("reg", dict(levels=(3, 40)))]},
     "r_wob": {"clean": (4, 8, 0.75), "trace": "fit", "post": [("reg", dict(wobble=1.5))]},
     "r_all": {"clean": (4, 8, 0.75), "trace": "fit", "post": [("reg", dict(detour=(30, 10), levels=(3, 40, 5), wobble=1.5))]},
+    **{f"r_st{d}": {"clean": (4, 8, 0.75), "trace": "fit", "post": [("reg", dict(detour=(30, 10), levels=(3, 40, 5), straight=d, wobble=1.5))]}
+       for d in (4, 6, 8, 12)},
+    **{f"r_sa{d}_{a}": {"clean": (4, 8, 0.75), "trace": "fit", "post": [("reg", dict(detour=(30, 10), levels=(3, 40, 5), straight=(d, a), wobble=1.5))]}
+       for d in (8, 12) for a in (1, 1.5, 2)},
+    "r_best": {"clean": (4, 8, 0.75), "trace": "fit", "post": [("reg", dict(detour=(30, 10), levels=(3, 40, 5), straight=(12, 2), wobble=1.5, minhole=4))]},
+    **{f"r_sl{w}": {"clean": (4, 8, 0.75), "trace": "fit", "post": [("reg", dict(sliver=w, detour=(30, 10), levels=(3, 40, 5), straight=(12, 2), wobble=1.5, minhole=4))]}
+       for w in (3, 5, 8)},
+    **{f"r_nd{k}_{L}": {"clean": (4, 8, 0.75, (k, L)), "trace": "fit", "post": [("reg", dict(sliver=8, detour=(30, 10), levels=(3, 40, 5), straight=(12, 2), wobble=1.5, minhole=4))]}
+       for k in (2, 3) for L in (10, 20)},
+    **{f"r_eps{e}": {"clean": (4, 8, 0.75), "trace": "fit", "eps": e, "post": [("reg", dict(sliver=8, detour=(30, 10), levels=(3, 40, 5), straight=(12, 2), wobble=1.5, minhole=4))]}
+       for e in (2, 3, 4)},
+    **{f"r_ad{d}_{e}": {"clean": (4, 8, 0.75), "trace": ("fit", dict(needle_deg=d, eps_small=e)), "post": [("reg", dict(sliver=8, detour=(30, 10), levels=(3, 40, 5), straight=(12, 2), wobble=1.5, minhole=4))]}
+       for d in (10, 20) for e in (2, 3)},
+    "v4": {"product": True},
     "fit2_nocut": {"clean": (4, 8, 0.75), "trace": ("fit", dict(cut_screen=0, slant_screen=0))},
     "fit2_nosp": {"clean": (4, 8, 0.75), "trace": ("fit", dict(spike_screen=0))},
     **{f"o4c8fit_off{o}": {"clean": (4, 8, 0.75), "trace": "fit", "offset": o} for o in (0, 0.5, 1.5)},
@@ -231,7 +249,14 @@ def tiles(split, v, out, n=24, seed=0, kind="fc"):
             cs, _ = cv2.findContours(tgt.astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE); cv2.drawContours(edge, cs, -1, 1, 1)
             dist = cv2.distanceTransform((1 - edge).astype(np.uint8), cv2.DIST_L2, 5)
             log = []
-            if kind == "fc":
+            if kind == "bump":
+                ragged.LOG = []; ragged.bumps(polys, tgt, common.IGNORE.get((idx, ref)), (h, w)); log = [(x, y) for x, y, _, _ in ragged.LOG]
+                ragged.LOG = None
+            elif kind == "any":
+                cn = label_corners(tgt)
+                log = [(int(x), int(y)) for p in polys for r in [p["outer"]] + p["holes"] for k, x, y, pts in jag_types(r, px)
+                       if not real(pts, cn, px)]
+            elif kind == "fc":
                 fake_corners(polys, tgt, common.IGNORE.get((idx, ref)), (h, w), dist, label_corners(tgt), log)
             else:
                 cn = label_corners(tgt)
