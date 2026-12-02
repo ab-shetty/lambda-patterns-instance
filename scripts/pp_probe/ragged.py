@@ -25,7 +25,7 @@ from pathlib import Path
 sys.path[:0] = ["scripts/pp_probe", "scripts", "."]
 import numpy as np, cv2
 import common, product, human
-from polygonize import rasterize
+from polygonize import rasterize, clean_ring
 
 D, MINRUN, MAXRUN, PEAK = 15, 3, 40, 2.5   # screen px: a bump rises >= PEAK off the label's edge and is back within MAXRUN
 LOG = None
@@ -91,7 +91,7 @@ def despike(th):
     return f
 
 
-def guarded(k, pmax=0.75, fill=True):
+def guarded(k, pmax=0.75, fill=True, kc=None):
     """open-close, but only remove pieces of (mask - opening) with mean P < pmax (slivers along symbols, not the confident
     acute tips of a roof), and only add pieces of (closing - mask) that do not join two separate pieces (no bridging)."""
     def f(m, px, P):
@@ -103,7 +103,8 @@ def guarded(k, pmax=0.75, fill=True):
             drop = mean < pmax; drop[0] = False
             u = u & ~drop[lab].astype(np.uint8)
         if fill:
-            add = cv2.morphologyEx(u, cv2.MORPH_CLOSE, K) & (1 - u)
+            Kc = _sq(max(3, int(round((kc or k) * px)) | 1))
+            add = cv2.morphologyEx(u, cv2.MORPH_CLOSE, Kc) & (1 - u)
             nl, lab, st, _ = cv2.connectedComponentsWithStats(add)
             if nl > 1:
                 npieces, plab = cv2.connectedComponents(u)
@@ -190,6 +191,7 @@ def main():
                                           (lambda P, im, b, f=f: f(orig(P, im, b), px)))
                 polys = product.product_polygons(mp, img, box, islands=not getattr(f, "noisl", False))
                 polys = f(polys) if poly else polys
+                polys = ortho(polys, px, f.ortho) if getattr(f, "ortho", None) else polys
                 r = human.judge(polys, tgt, ign, img.shape[:2])
                 nb, wob = bumps(polys, tgt, ign, img.shape[:2])
                 r.update(sheet=idx, q=ref, bumps=nb, spikes=spikes(polys), wob=wob, verts=product.nverts(polys),
@@ -206,6 +208,45 @@ def main():
               f"{sum(bool(r['miss'] or r['extra']) for r in rows):2d}  bumps {sum(r['bumps'] for r in rows):4d} "
               f"spikes {sum(r['spikes'] for r in rows):4d} (q with any {sum(r['spikes'] > 0 for r in rows):2d})  wob {A('wob'):.4f}  verts {sum(r['verts'] for r in rows):5d}"
               f"  IoU up/down {up}/{dn}", flush=True)
+
+
+def _axis(a, b, t=np.tan(np.radians(6.0))):
+    dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
+    return "h" if dy <= t * dx else "v" if dx <= t * dy else None
+
+
+def ortho_ring(r, smax):
+    """A tilted edge whose sideways offset is <= smax native px, between two axis edges perpendicular to its long direction
+    (a corner step that Douglas-Peucker cut diagonally), is made axis-aligned at its mean x (or y)."""
+    p = np.asarray(r, float).copy(); n = len(p)
+    if n < 4:
+        return p
+    for i in range(n):
+        a, b = p[i], p[(i + 1) % n]; pa, nb = p[i - 1], p[(i + 2) % n]
+        dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
+        if _axis(a, b) is not None:
+            continue
+        if dx <= smax and dy >= 2 * dx and _axis(pa, a) == "h" and _axis(b, nb) == "h":
+            x = (a[0] + b[0]) / 2; p[i, 0] = p[(i + 1) % n, 0] = x
+        elif dy <= smax and dx >= 2 * dy and _axis(pa, a) == "v" and _axis(b, nb) == "v":
+            y = (a[1] + b[1]) / 2; p[i, 1] = p[(i + 1) % n, 1] = y
+    return clean_ring(p)
+
+
+def ortho(polys, px, s=4):
+    out = []
+    for q in polys:
+        rings = [np.round(ortho_ring(r, s * px)).astype(int) for r in [q["outer"]] + q["holes"]]
+        if len(rings[0]) >= 3:
+            out.append({"outer": rings[0].tolist(), "holes": [h.tolist() for h in rings[1:] if len(h) >= 3]})
+    return out or polys
+
+
+for _o in (4, 6):
+    for _c in (6, 8, 12):
+        _f = guarded(_o, kc=_c); _f.keep = _f.noisl = True; VARIANTS[f"o{_o}c{_c}"] = _f
+for _s in (4, 6, 8):
+    _f = guarded(4, kc=8); _f.keep = _f.noisl = True; _f.ortho = _s; VARIANTS[f"o4c8x{_s}"] = _f
 
 
 if __name__ == "__main__":
