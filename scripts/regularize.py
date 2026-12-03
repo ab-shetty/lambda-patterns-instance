@@ -125,15 +125,42 @@ def wobble(r, dev):
     return r
 
 
-def straighten(r, dmax, kmin=3, ratio=4.0, avgmax=None):
+def _swept_ok(old, new, P, padd, prem, amin=16):
+    """Confidence guard for a geometric change of one ring: the pixels it adds must have mean P >= padd and the pixels it
+    removes mean P <= prem (the model's own map agrees with the move). Only the changed bounding box is rasterized."""
+    import cv2
+    d = np.vstack([old, new]); x0, y0 = np.floor(d.min(0)).astype(int) - 2; x1, y1 = np.ceil(d.max(0)).astype(int) + 3
+    h, w = P.shape; x0, y0 = max(0, x0), max(0, y0); x1, y1 = min(w, x1), min(h, y1)
+    if x1 <= x0 or y1 <= y0:
+        return True
+    def ras(r):
+        m = np.zeros((y1 - y0, x1 - x0), np.uint8)
+        cv2.fillPoly(m, [np.round(np.asarray(r) - [x0, y0]).astype(np.int32)], 1)
+        return m.astype(bool)
+    mo, mn = ras(old), ras(new); Pb = P[y0:y1, x0:x1]
+    for e, thr, low in ((mn & ~mo, padd, True), (mo & ~mn, prem, False)):    # each added / removed piece on its own
+        if thr is None or e.sum() < 4:
+            continue
+        nl, lab, st, _ = cv2.connectedComponentsWithStats(e.astype(np.uint8))
+        mean = np.bincount(lab.ravel(), Pb.ravel(), nl) / np.maximum(1, st[:, 4])
+        for i in range(1, nl):
+            if st[i, 4] >= amin and ((mean[i] < thr) if low else (mean[i] > thr)):
+                return False
+    return True
+
+
+def straighten(r, dmax, kmin=3, ratio=4.0, avgmax=None, P=None, padd=None, prem=None):
     """A run of >= kmin edges whose vertices all lie within dmax of one horizontal (vertical) line, monotonic along it and
-    at least ratio x dmax long, becomes that line (length-weighted position); its two ends keep their other coordinate."""
+    at least ratio x dmax long, becomes that line (length-weighted median level); its two ends keep their other coordinate.
+    With P: only if the pixels it adds / removes have mean P >= padd / <= prem (2026-12-03: a straightened edge crossed
+    solid wall pillars the model had left out, sheet 12)."""
     r = np.asarray(r, float)
     for k_ax in (1, 0):                              # 1: horizontal runs (y const), 0: vertical runs (x const)
+        rejected = set()
         changed = True
         while changed and len(r) > 4:
             changed = False
-            n = len(r); best = None
+            n = len(r); cands = []
             for i in range(n):
                 for L in range(min(n - 2, 40), kmin, -1):   # L = number of edges in the run (vertices i .. i+L)
                     ids = [(i + t) % n for t in range(L + 1)]
@@ -156,17 +183,21 @@ def straighten(r, dmax, kmin=3, ratio=4.0, avgmax=None):
                             continue
                     if np.ptp(pts[:, k_ax]) < 1.0:     # already straight
                         break
-                    if best is None or L > best[1]:
-                        best = (i, L, c)
-                    break
-            if best is not None:
-                i, L, c = best
+                    key = (tuple(np.round(pts[0]).astype(int)), tuple(np.round(pts[-1]).astype(int)), L)
+                    if key not in rejected:
+                        cands.append((L, i, c, key))
+                        break
+            for L, i, c, key in sorted(cands, key=lambda t: -t[0]):
                 ids = [(i + t) % n for t in range(L + 1)]
                 a, b = r[ids[0]].copy(), r[ids[-1]].copy()
                 a[k_ax] = c; b[k_ax] = c
                 keep = [t for t in range(n) if t not in ids[1:-1]]
                 r2 = r.copy(); r2[ids[0]] = a; r2[ids[-1]] = b
-                r = r2[keep]; changed = True
+                r2 = r2[keep]
+                if P is not None and not _swept_ok(r, r2, P, padd, prem):
+                    rejected.add(key); continue
+                r = r2; changed = True
+                break
     return r
 
 
@@ -186,7 +217,7 @@ def slivers(r, wmax, th=30.0):
     return r
 
 
-def regularize(polys, px, cfg):
+def regularize(polys, px, cfg, P=None):
     from shapely.geometry import Polygon
     out = []
     amin = (cfg.get("minhole", 0) * px) ** 2
@@ -203,7 +234,9 @@ def regularize(polys, px, cfg):
                 q = levels(q, cfg["levels"][0] * px, cfg["levels"][1] * px, cfg["levels"][2] * px if len(cfg["levels"]) > 2 else None)
             if cfg.get("straight"):
                 st = cfg["straight"] if isinstance(cfg["straight"], tuple) else (cfg["straight"], None)
-                q = straighten(q, st[0] * px, avgmax=st[1] * px if st[1] else None)
+                g = cfg.get("guard")
+                q = straighten(q, st[0] * px, avgmax=st[1] * px if st[1] else None,
+                               P=P if g else None, padd=g[0] if g else None, prem=g[1] if g else None)
             if cfg.get("wobble"):
                 q = wobble(q, cfg["wobble"] * px)
             q = np.round(q).astype(int)

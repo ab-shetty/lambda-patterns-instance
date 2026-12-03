@@ -262,7 +262,7 @@ V4 = dict(clean=dict(k_open=4, k_close=8, pmax=0.75), trace=dict(needle_deg=20, 
 SCREEN = 2000
 
 
-def product_polygons(maps, img, box, scaled_eps=False, small_rings=True, islands=True, v4=True):
+def product_polygons(maps, img, box, scaled_eps=False, small_rings=True, islands=True, v4=True, v4cfg=None):
     """maps: {scale: prob_u8 at that inference scale}; img: native BGR sheet; box: the reference (x, y, w, h), native px.
     v4=False: the v3 output (PRODUCT_V2 tracing, before the jaggedness clean-up)."""
     P = blend(maps, img.shape[:2])
@@ -277,10 +277,16 @@ def product_polygons(maps, img, box, scaled_eps=False, small_rings=True, islands
     import linefit, regularize
     h, w = img.shape[:2]; px = max(h, w) / SCREEN
     kept = cv2.dilate(rasterize(polys, (h, w)).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
-    mc = clean_mask(m & kept, P, px, **V4["clean"])
-    polys = offset_polys(linefit.trace(mc, eps, px, LOW_VERTEX["min_frac"], **V4["trace"]), PRODUCT_V2["offset"])
+    cfg = v4cfg or V4
+    mc = clean_mask(m & kept, P, px, **cfg["clean"])
+    polys = offset_polys(linefit.trace(mc, eps, px, LOW_VERTEX["min_frac"], **cfg["trace"]), PRODUCT_V2["offset"])
     polys = simplify_small_rings(polys, total) if small_rings else polys
-    return regularize.regularize(polys, px, V4["reg"])
+    g = cfg["reg"].get("guard")
+    E = None
+    if g:                                            # evidence map for the straightening guard: 1 = not solid ink
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+        E = (gray >= g[2]).astype(np.float32) if len(g) > 2 else P
+    return regularize.regularize(polys, px, cfg["reg"], E)
 
 
 def nverts(polys):

@@ -24,7 +24,7 @@ FC_TURN, FC_NEAR, FC_R = 20.0, 10.0, 4.0
 def pipeline(mp, img, box, cfg):
     h, w = img.shape[:2]; px = max(h, w) / human.SCREEN
     if cfg.get("product"):
-        return product.product_polygons(mp, img, box)
+        return product.product_polygons(mp, img, box, v4cfg=cfg.get("v4cfg"))
     P = product.blend(mp, (h, w))
     m = product.product_mask(P, img, box)
     total = max(1, int(m.sum()))
@@ -94,6 +94,11 @@ VARIANTS = {
     **{f"r_ad{d}_{e}": {"clean": (4, 8, 0.75), "trace": ("fit", dict(needle_deg=d, eps_small=e)), "post": [("reg", dict(sliver=8, detour=(30, 10), levels=(3, 40, 5), straight=(12, 2), wobble=1.5, minhole=4))]}
        for d in (10, 20) for e in (2, 3)},
     "v4": {"product": True},
+    **{f"v4g{a}_{r}": {"product": True, "v4cfg": {**product.V4, "reg": {**product.V4["reg"], "guard": (a, r)}}}
+       for a, r in ((0.3, 0.7), (0.5, 0.5), (0.7, 0.3))},
+    **{f"v4ink{a}_{t}": {"product": True, "v4cfg": {**product.V4, "reg": {**product.V4["reg"], "guard": (a, None, t)}}}
+       for a, t in ((0.6, 80), (0.7, 80), (0.8, 80), (0.7, 128))},
+    "v4nost": {"product": True, "v4cfg": {**product.V4, "reg": {k: v for k, v in product.V4["reg"].items() if k != "straight"}}},
     "fit2_nocut": {"clean": (4, 8, 0.75), "trace": ("fit", dict(cut_screen=0, slant_screen=0))},
     "fit2_nosp": {"clean": (4, 8, 0.75), "trace": ("fit", dict(spike_screen=0))},
     **{f"o4c8fit_off{o}": {"clean": (4, 8, 0.75), "trace": "fit", "offset": o} for o in (0, 0.5, 1.5)},
