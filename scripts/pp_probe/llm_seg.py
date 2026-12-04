@@ -53,27 +53,48 @@ SCHEMA = {"type": "OBJECT", "properties": {"regions": {"type": "ARRAY", "items":
 URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 
-def call(model, jpg, prompt, timeout=900, schema=None):
-    gc = {"responseMimeType": "application/json", "temperature": 1.0, "mediaResolution": "MEDIA_RESOLUTION_HIGH"}
+STREAM_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse"
+
+
+def call(model, jpg, prompt, idle=90, schema=None, tries=4):
+    """Streaming call (server-sent events) with thought summaries on, so bytes keep flowing while the model thinks: a long
+    silent request was being dropped by the session proxy, and a dropped tunnel only shows up as silence. `idle` is the
+    longest silence tolerated (socket read timeout) before the attempt is abandoned and retried."""
+    gc = {"responseMimeType": "application/json", "temperature": 1.0, "mediaResolution": "MEDIA_RESOLUTION_HIGH",
+          "thinkingConfig": {"includeThoughts": True}}
     if schema:
         gc["responseSchema"] = schema
-    body = {"contents": [{"parts": [{"text": prompt},          # docs: text before the image for a single image
-                                    {"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(jpg).decode()}}]}],
-            "generationConfig": gc}
-    req = urllib.request.Request(URL.format(model=model), data=json.dumps(body).encode(), method="POST",
-                                 headers={"Content-Type": "application/json", "x-goog-api-key": "proxy-injected"})
-    for attempt in range(4):
+    body = json.dumps({"contents": [{"parts": [{"text": prompt},  # docs: text before the image for a single image
+                                               {"inline_data": {"mime_type": "image/jpeg",
+                                                                "data": base64.b64encode(jpg).decode()}}]}],
+                       "generationConfig": gc}).encode()
+    err = None
+    for attempt in range(tries):
+        req = urllib.request.Request(STREAM_URL.format(model=model), data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "x-goog-api-key": "proxy-injected"})
+        t0 = time.time(); first = None; text = []; usage = {}
         try:
-            t0 = time.time()
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                d = json.loads(r.read())
-            parts = d["candidates"][0]["content"]["parts"]
-            u = d.get("usageMetadata", {}); u["latency"] = round(time.time() - t0, 2); u["attempts"] = attempt + 1
-            return "".join(p.get("text", "") for p in parts if not p.get("thought")), u
+            with urllib.request.urlopen(req, timeout=idle) as r:
+                for line in r:
+                    line = line.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    first = first or time.time() - t0
+                    d = json.loads(line[5:])
+                    for c in d.get("candidates", []):
+                        for p in c.get("content", {}).get("parts", []):
+                            if not p.get("thought") and "text" in p:
+                                text.append(p["text"])
+                    usage = d.get("usageMetadata", usage)
+            if not text:
+                raise RuntimeError("empty response")
+            usage = dict(usage); usage.update(latency=round(time.time() - t0, 2), first_byte=round(first or 0, 2),
+                                              attempts=attempt + 1)
+            return "".join(text), usage
         except Exception as e:
-            err = e
-            time.sleep(10 * (attempt + 1))
-    raise RuntimeError(f"gemini call failed: {err}")
+            err = f"{type(e).__name__}: {e} (after {time.time() - t0:.0f}s)"
+            time.sleep(5)
+    raise RuntimeError(f"gemini call failed after {tries} attempts: {err}")
 
 
 def parse_masks(text, w, h):
@@ -141,7 +162,9 @@ def one(args):
     except Exception as e:
         iou, polys, usage, err, text = 0.0, [], {}, f"{type(e).__name__}: {e}", locals().get("text", "")
     return dict(sheet=idx, q=ref, iou=float(iou), secs=round(time.time() - t0, 1), err=err, polys=polys,
-                latency=usage.get("latency"), attempts=usage.get("attempts"),
+                latency=usage.get("latency"), attempts=usage.get("attempts"), first_byte=usage.get("first_byte"),
+                out_tokens=(usage.get("candidatesTokenCount") or 0) + (usage.get("thoughtsTokenCount") or 0),
+                in_tokens=usage.get("promptTokenCount"),
                 holes=sum(len(p["holes"]) for p in polys),
                 verts=sum(len(p["outer"]) + sum(len(hh) for hh in p["holes"]) for p in polys),
                 tokens=usage.get("totalTokenCount"), raw=None if err is None else str(text)[:2000])
@@ -167,7 +190,8 @@ def main():
         rows = []
         for r in ex.map(one, jobs):
             rows.append(r)
-            print(f"{r['sheet']:3d} q{r['q']}  IoU {r['iou']:.4f}  latency {r['latency']}s  verts {r['verts']} holes {r['holes']}  tokens {r['tokens']}"
+            print(f"{r['sheet']:3d} q{r['q']}  IoU {r['iou']:.4f}  latency {r['latency']}s (attempts {r['attempts']})  verts {r['verts']}"
+                  f" holes {r['holes']}  tokens in {r['in_tokens']} out {r['out_tokens']}"
                   + (f"  ERR {r['err']}" if r["err"] else ""), flush=True)
     tag = f"{a.model}_{a.mode}" + (f"_every{a.every}" if a.every > 1 else "") + (f"_lim{a.limit}" if a.limit else "")
     out = Path(f"scripts/pp_probe/rows_llm_{a.split}_{tag}.json")
