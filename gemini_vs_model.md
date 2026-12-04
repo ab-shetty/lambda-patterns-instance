@@ -2,8 +2,9 @@
 
 **Short answer: no, not today, and probably not for the next few years.** On HF14 sheets, the strongest Gemini model
 available to us scored **0.713 mean IoU** against our product's **0.962** on the same questions. It took a median
-**191 s per box** against about **1–2 s**. About **$0.15 per box** of tokens were billed for its answers, and its failed
-attempts were probably billed on top. On easy, blocky regions it comes close, sometimes very close. The gap is in
+**191 s per box** against **1.7 s** for our warm Runpod endpoint (about 110× slower). About **$0.15 per box** of tokens
+were billed for its answers, with failed attempts probably billed on top; our endpoint costs about **$0.0002 per warm box**
+(roughly 700× cheaper). On easy, blocky regions it comes close, sometimes very close. The gap is in
 precise edges, hard sheets and reliability, and those gaps come from how a chat model sees and answers, not from
 not understanding the task.
 
@@ -79,13 +80,22 @@ where the vertices go, not how many there are.
 
 ### Latency (time per box)
 
+Our endpoint was measured on the same 10 questions, run twice in a row (2026-12-04): 20 boxes, the first after the
+worker had been idle. Its scores matched the evaluation exactly (0.962).
+
 | | Median | Range | Notes |
 |---|---|---|---|
-| **Product v4 on Runpod (24 GB GPU slice)** | **~1–2 s** | 0.9–2.3 s | Plus ~1–2 s round trip; first box after idle waits ~36 s for the worker |
+| **Product v4, Runpod warm, round trip** | **1.7 s** | 1.2–8.5 s | Measured from our client: upload, queue (median 0.03 s), GPU, response |
+| Product v4, Runpod warm, GPU time | 0.99 s | 0.48–7.2 s | 3-scale inference plus post-processing |
+| Product v4, Runpod first box after idle | 18 s | – | 13 s waiting for the worker; a fully cold worker took ~36 s earlier |
 | Gemini 4 Carbon, medium thinking | 191 s | 91–295 s | Successful attempts only; 2 of 10 never finished within two 300 s attempts |
 | Gemini 4 Hydrogen | 35 s | 15–286 s | Default thinking |
 | Gemini 4 Argon | 161 s | 52–287 s | Default thinking |
 | Gemini 3.1 Pro | 50 s | 12–81 s | With schema |
+
+The product's slow cases are the first box on a new large sheet. HF14 16 is 6,140 px wide, and its first box took
+7.2 s of GPU time while the image features were computed. Later boxes on the same sheet reuse the cached features and
+take about 0.5 s (18 q6 after 18 q1).
 
 The latency is consistent with published measurements, which suggests it is not an artifact of our setup.
 Artificial Analysis measures Carbon's time to first answer token at 88 s at high effort and 27 s at medium. With a
@@ -107,8 +117,24 @@ The $1.20 excludes attempts that timed out, which are probably billed too: 6 att
 Carbon spent 57,000 output tokens on the 8 answers, a mean of $0.15 per box. At that rate 1,000 boxes cost about
 $150 in tokens, before retries.
 
-The product needs about 1–2 s of a 24 GB GPU slice per box, and Runpod bills per second. The marginal cost per box
-is a small fraction of a cent, and it is the same whether a sheet is easy or hard.
+**Our Runpod endpoint.** The worker runs on a MIG 24 GB slice of an RTX PRO 6000. Runpod lists the 24 GB serverless
+class ("L4, A5000, 3090, MIG 24GB") at $0.75 per hour, about $0.00021 per second (pricing page updated 2026-12-03).
+Billing runs per second, from worker start until it stops:
+- **Execution:** each box is billed for its execution time.
+- **Cold start:** billed, including the model download at start-up.
+- **Idle timeout:** the time a worker waits after its last job is billed. Runpod's default is 5 s; our README suggests
+  ~120 s so boxes in one session reuse a warm worker.
+
+| | Per box | Notes |
+|---|---|---|
+| **Product v4, warm box** | **≈ $0.0002** | 0.99 s median GPU time; $0.0001–0.0015 across the 20 boxes |
+| Product v4, per cold start | ≈ $0.003–0.008 | 13–36 s of start-up, once per burst of use |
+| Product v4, idle tail per session | ≈ $0.001 (5 s) to $0.025 (120 s) | Once per burst of use, not per box |
+| Gemini 4 Carbon, medium thinking | ≈ $0.10 median, $0.15 mean | Token cost only; failed attempts extra |
+
+For 1,000 boxes, that's about $0.21 of warm GPU time for the product (plus a few cents of start-ups and idle tails)
+against about $150 in Carbon tokens: roughly 700× cheaper. The product's cost per box barely changes with sheet
+difficulty; Carbon's varies 7× because hard sheets make it think more.
 
 ## Why Gemini falls short
 
@@ -134,7 +160,7 @@ is a small fraction of a cent, and it is the same whether a sheet is easy or har
    - With one, Carbon still had 2 of 10 questions that never returned.
    - All four models fail together on the same hard question (14 q2), so falling back to a second model doesn't help.
 5. **Its cost grows with difficulty.** Output tokens per box varied 7× across questions (2,300–17,100 for Carbon),
-   because hard sheets make it think more. Our cost per box is fixed and close to zero.
+   because hard sheets make it think more. Our cost is about $0.0002 per warm box, whatever the sheet.
 6. **There's nothing to train.** We can't fine-tune it on our labelling rule, and prompt instructions only partly
    carry the rule. Our model learned the rule from labelled data and can keep learning.
 
@@ -159,8 +185,8 @@ text coordinates, and does so in seconds, without giving up its general understa
 
 Gemini's native box-plus-mask output is a step in that direction, but its docs give no accuracy figures, and the
 models still see a downsampled image. Rapid improvement between generations (3.1 Pro → 4) makes a big jump plausible
-within a few years. Matching a specialized model at 0.95+ IoU, at 1–2 s and near-zero cost per box, in an interactive
-tool, is a much higher bar than "gets the idea right".
+within a few years. Matching a specialized model at 0.95+ IoU, at 1.7 s and $0.0002 per box, in an interactive tool, is a much higher
+bar than "gets the idea right".
 
 What would change this conclusion: a Gemini (or other) model that scores ≥ 0.95 on HF14 at under ~5 s per box. The
 re-test is one command (see "How it was tested"), and it is worth re-running when a new generation ships.
@@ -176,7 +202,9 @@ explaining a family to a user. That doesn't need pixel accuracy or interactive l
   finish), and Neon was abandoned after 2 questions because its requests kept stalling.
 - **Session network:** the network path in this cloud session closes connections that are silent for about 100 s.
   Latency figures count only the attempt that succeeded; failed attempts are excluded from latency and visible cost.
-- **Unconfirmed prices:** the Carbon prices come from third-party pages, not from Google's pricing page.
+- **Unconfirmed prices:** the Carbon prices come from third-party pages, not from Google's pricing page. Runpod's
+  $0.75/hr is its public list price for the 24 GB class; we didn't read the actual charge from the account, and the
+  endpoint's configured idle timeout wasn't checked.
 
 ## Sources
 
@@ -189,6 +217,8 @@ explaining a family to a user. That doesn't need pixel accuracy or interactive l
 - Carbon latency: [Artificial Analysis](https://artificialanalysis.ai/models/releases/gemini-4-carbon),
   [llm-stats](https://llm-stats.com/models/gemini-4-carbon),
   [Hacker News](https://news.ycombinator.com/item?id=50541790)
+- Runpod: [serverless GPU pricing](https://www.runpod.io/serverless/gpu-pricing),
+  [serverless billing](https://docs.runpod.io/serverless/pricing)
 - Carbon pricing: [Apidog](https://apidog.com/blog/gemini-4-carbon-pricing/),
   [Vucense](https://vucense.com/models/gemini-4-carbon/),
   [LeanOpsTech](https://leanopstech.com/blog/gemini-4-carbon-argon-price-increase/)
