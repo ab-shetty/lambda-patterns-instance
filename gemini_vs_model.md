@@ -1,21 +1,25 @@
 # Can Gemini replace our segmentation model? (2026-12-04)
 
-**Short answer: no, not today.** On all 50 HF14 questions, the best Gemini model, Gemini 4 Neon, scored **0.905 mean
-IoU** against our product's **0.953**. On a typical question it is as good as the product or better: median 0.962
-against 0.958, ahead on 19 of 50, within 0.01 on another 21. Almost the whole gap is one sheet. On HF14 14 it misreads
-which parts belong to the family and scores about 0.46 on all 5 of its questions. Without that sheet, Neon averages
-0.953 and the product 0.954.
+**Short answer: no, not today.** On all 50 HF14 questions, the best Gemini model, Gemini 4 Neon, scored **0.835 mean
+IoU** against our product's **0.953**, counting the requests that failed as failures (scored 0), as a user would see
+them.
+- **Failures:** 4 of the 50 requests (8%) failed with a 503 from Google even after one automatic retry. Without any
+  retry, 14 of 50 (28%) failed, and the mean is 0.653.
+- **When it answers, it's competitive:** on a typical question it is as good as the product or better (median 0.962
+  against 0.958).
+- **One sheet holds most of the remaining gap:** on HF14 14 Neon misreads which parts belong to the family and scores
+  about 0.46 on every question it answered.
 
-It took a median **70 s per box** (p90 164 s) against **1.7 s** for our warm Runpod endpoint, about 40× slower. It
-costs about **$0.09 per box** in tokens against about **$0.0002**, roughly 400× more.
+It took a median **70 s per box** (p90 168 s) against **1.7 s** for our warm Runpod endpoint, about 40× slower. It
+costs about **$0.09 per answered box** in tokens against about **$0.0002**, roughly 400× more.
 
-So accuracy on typical boxes is no longer the obstacle for the best model. What remains:
+So accuracy on the boxes it does answer is no longer the main obstacle. What remains:
+- reliability (8–28% of requests failing, depending on retries);
 - whole-sheet misreadings that every Gemini model shares;
 - latency that is fine for a batch job but not for a tool where someone drags a box and waits;
-- a cost per box two to three orders of magnitude higher;
-- reliability: 503s from Google, retries, timeouts.
+- a cost per box two to three orders of magnitude higher.
 
-Accuracy may stop being a reason within a generation or two. Cost, latency and reliability are why we'd still not
+Accuracy may stop being a reason within a generation or two. Reliability, cost and latency are why we'd still not
 replace the model for a while.
 
 ## The question
@@ -55,41 +59,46 @@ Gemini's segmentation support was checked first:
 
 ### Neon on all 50 HF14 questions
 
-| | Product v4 | Gemini 4 Neon, medium thinking |
-|---|---|---|
-| Mean IoU, all 50 | **0.953** | 0.905 |
-| Median IoU | 0.958 | **0.962** |
-| Mean IoU without sheet 14 (42 questions) | **0.954** | 0.953 |
-| Mean IoU without sheets 14 and 11 (41 questions) | 0.953 | **0.959** |
-| Questions below 0.8 | 0 | 6 |
-| Latency per box | **1.7 s** median | 70 s median, 88 s mean, p90 164 s, 16–271 s |
-| Token cost | **≈ $0.0002 per box** (GPU) | $0.073 median, $0.088 mean, $0.25 max; $4.41 for the 50 |
+Failed requests count as failures (IoU 0) and were not asked again. Two ways of counting:
+- **One retry:** the client's single automatic retry after an error is allowed, as a production client would do.
+- **First attempt only:** no retry at all.
 
-Question by question, Neon is ahead of the product on 19, within 0.01 on 21, and more than 0.02 behind on 9. Of those 9,
-6 are more than 0.1 behind:
-- **HF14 14, 5 questions at about 0.465** (the product: 0.87–0.97). This is a disagreement about what the family is. The
-  label groups the thin wood overhang bands with the wood siding panels between the windows as one material; Neon
-  outlines only the panels, which is what the box shows. It's a defensible reading, but not the labellers' convention,
-  which our model learned from data.
-- **HF14 11 q0 at 0.708** (the product: 0.991). A real miss. On a flat-roof plan Neon cut the roof into rectangles along
-  interior drawn lines, leaving strips and parts of the roof out.
+| | Product v4 | Neon, one retry | Neon, first attempt only |
+|---|---|---|---|
+| Mean IoU, all 50 | **0.953** | 0.835 | 0.653 |
+| Failed requests | 0 | 4 (8%), all 503s from Google | 14 (28%) |
+| Median IoU | 0.958 | **0.962** | 0.946 |
+| Mean IoU on the 46 Neon answered | 0.953 | 0.908 | – |
+| Questions answered but below 0.8 | 0 | 6 | – |
+| Latency per box | **1.7 s** median | 70 s median, p90 168 s, 16–271 s (answered boxes) | |
+| Token cost | **≈ $0.0002 per box** (GPU) | $0.087 per answered box; $3.98 for the 46 | |
 
-Reliability across the 50: 4 requests failed with a 503 from Google and had to be re-asked, and 10 more needed a
-second attempt. Neon returned holes on 18 questions.
+Where Neon answered, it's ahead of the product on most questions or within 0.01. The large misses among its answers:
+- **HF14 14, about 0.465 on every question it answered** (the product: 0.87–0.97). This is a disagreement about what the
+  family is. The label groups the thin wood overhang bands with the wood siding panels between the windows as one
+  material; Neon outlines only the panels, which is what the box shows. It's a defensible reading, but not the
+  labellers' convention, which our model learned from data.
+- **HF14 11 q0** failed with a 503. Asked again outside the scoring, Neon scored 0.708 (the product: 0.991): it cut the
+  flat roof into rectangles along interior drawn lines and left strips out.
 
-Latency on all 50 (median 70 s) is about twice the 10-question pilot's 34 s: the pilot happened to include more of the
-quick, simple sheets.
+Latency on the answered boxes (median 70 s) is about twice the 10-question pilot's 32 s: the pilot happened to include
+more of the quick, simple sheets.
 
 ### Accuracy (10 HF14 questions)
 
-| | Mean IoU, all 10 | Mean IoU, the 8 Carbon answered | Questions answered |
-|---|---|---|---|
-| **Product v4 (ours)** | **0.962** | **0.961** | 10/10 |
-| Gemini 4 Neon, medium thinking | 0.915 | 0.901 | 10/10 (1 needed a re-ask after a 503 from Google) |
-| Gemini 4 Carbon, medium thinking | 0.713 (failures scored 0) | 0.892 | 8/10 (2 timed out twice at 300 s) |
-| Gemini 4 Hydrogen | 0.868 | 0.856 | 10/10 |
-| Gemini 4 Argon | 0.865 | 0.844 | 10/10 |
-| Gemini 3.1 Pro | 0.745 | 0.752 | 10/10 |
+| | Mean IoU, all 10 (failures 0) | First attempt only | Mean IoU, the 8 Carbon answered | Questions answered |
+|---|---|---|---|---|
+| **Product v4 (ours)** | **0.962** | **0.962** | **0.961** | 10/10 |
+| Gemini 4 Neon, medium thinking | 0.818 | 0.674 | 0.780 | 9/10 (1 failed with a 503 from Google) |
+| Gemini 4 Carbon, medium thinking | 0.713 | 0.528 | 0.892 | 8/10 (2 timed out twice at 300 s) |
+| Gemini 4 Hydrogen | 0.868 | 0.632 | 0.856 | 10/10, after up to 3 retries |
+| Gemini 4 Argon | 0.865 | 0.628 | 0.844 | 10/10, after up to 3 retries |
+| Gemini 3.1 Pro | 0.745 | 0.520 | 0.752 | 10/10, after up to 2 retries |
+
+The first column allows the client's automatic retries (one retry for Neon and Carbon; up to three for the earlier
+Hydrogen, Argon and 3.1 Pro runs). "First attempt only" scores any question that needed a retry as 0. For Hydrogen,
+Argon and 3.1 Pro some of those retries were caused by this session's network dropping long requests (before the
+client was fixed), not by Google, so their first-attempt figures understate them.
 
 On all 50 questions, product v4 averages 0.953. An earlier full run of Gemini 3.1 Pro without the response schema
 scored 0.446: 15 of 50 answers came back as JSON we couldn't parse, and the 35 that parsed averaged 0.637.
@@ -107,12 +116,11 @@ scored 0.446: 15 of 50 answers came back as JSON we couldn't parse, and the 35 t
 | 2 q2 | **0.978** | 0.975 | 0.956 | 0.956 | 0.932 | 0.788 |
 | 3 q2 | **0.990** | 0.987 | 0.975 | 0.969 | 0.975 | 0.954 |
 | 14 q2 | **0.956** | 0.467 | 0.479 | 0.448 | 0.474 | 0.357 |
-| 14 q8 | 0.930 | 0.964 | **0.973** | 0.944 | 0.958 | 0.659 |
+| 14 q8 | 0.930 | failed (503) | **0.973** | 0.944 | 0.958 | 0.659 |
 
-Neon is within 0.01 of the product on 6 questions and ahead on 3 (25 q2, 14 q8, and 18 q6 by 0.001). Gemini
-beats the product on 14 q8 with every Gemini 4 model. The other models trail by more, often by a wide margin. All Gemini
-models misread 14 q2 the same way (about 0.45), and that one question accounts for most of Neon's gap: without it,
-Neon averages 0.965 and the product 0.962.
+Where it answered, Neon is within 0.01 of the product on 6 questions and ahead on 2 (25 q2, and 18 q6 by 0.001).
+The other Gemini 4 models beat the product on 14 q8. The other models trail by more, often by a wide margin. All Gemini
+models misread 14 q2 the same way (about 0.45).
 
 Gemini 4 isn't losing for lack of vertices: its median is 17–19 per question against the product's 9. The
 difference is where the vertices go.
@@ -127,7 +135,7 @@ worker had been idle. Its scores matched the evaluation exactly (0.962).
 | **Product v4, Runpod warm, round trip** | **1.7 s** | 1.2–8.5 s | Measured from our client: upload, queue (median 0.03 s), GPU, response |
 | Product v4, Runpod warm, GPU time | 0.99 s | 0.48–7.2 s | 3-scale inference plus post-processing |
 | Product v4, Runpod first box after idle | 18 s | – | 13 s waiting for the worker; a fully cold worker took ~36 s earlier |
-| Gemini 4 Neon, medium thinking | 34 s | 18–279 s | 2 of 10 needed a second attempt; one failed on a 503 from Google and was re-asked |
+| Gemini 4 Neon, medium thinking | 32 s | 18–279 s | Answered boxes; 1 of 10 failed with a 503, 2 needed the automatic retry |
 | Gemini 4 Carbon, medium thinking | 191 s | 91–295 s | Successful attempts only; 2 of 10 never finished within two 300 s attempts |
 | Gemini 4 Hydrogen | 35 s | 15–286 s | Default thinking |
 | Gemini 4 Argon | 161 s | 52–287 s | Default thinking |
@@ -159,7 +167,7 @@ image. What differs is how much each model thinks.
 
 | | Per box (median) | Per box (mean) | Spread | 10-box pilot |
 |---|---|---|---|---|
-| Gemini 4 Neon, medium thinking | ~4,300 output tokens ≈ **$0.07** | $0.08 | $0.04–0.20 | $0.84 |
+| Gemini 4 Neon, medium thinking | ~4,300 output tokens ≈ **$0.07** | $0.09 | $0.04–0.25 | $0.76 for 9 answers |
 | Gemini 4 Carbon, medium thinking | ~4,700 output tokens ≈ **$0.10** | $0.15 | $0.05–0.35 | $1.20 for 8 answers |
 | Gemini 4 Hydrogen | ~5,500 output tokens ≈ **$0.04** | $0.10 | $0.025–0.49 | $1.02 |
 | Gemini 4 Argon | ≥ $0.012 | ≥ $0.014 | – | ≥ $0.14 |
@@ -223,12 +231,13 @@ roughly in order of weight.
      minutes, or answers that sometimes never arrive.
 4. **It isn't reliable enough.**
    - Without a schema, 30% of Gemini 3.1 Pro's answers failed to parse.
-   - With one, Carbon still had 2 of 10 questions that never returned. Across Neon's 50, Google answered 4 requests with
-     a 503 and 10 more needed a second attempt.
+   - With one, Carbon still had 2 of 10 questions that never returned. Across Neon's 50, 4 requests failed with a 503
+     from Google even after a retry, and 14 (28%) failed on the first attempt. In a tool, each of those is a box that
+     returns nothing.
    - All five models fail together on the same hard question (14 q2), so falling back to a second model doesn't help.
-     Whole-sheet misreadings like HF14 14 are what drag Neon's mean from parity to 0.905.
-5. **Its cost is high and grows with difficulty.** Neon costs about $0.09 per box ($4.41 for the 50), about 400× our
-   endpoint. Output
+     Failures and whole-sheet misreadings like HF14 14 are what drag Neon's mean from parity to 0.835.
+5. **Its cost is high and grows with difficulty.** Neon costs about $0.09 per answered box ($3.98 for the 46 it
+   answered), about 400× our endpoint. Output
    tokens per box varied 6–7× across questions (2,100–13,100 for Neon, 2,300–17,100 for Carbon), because hard sheets
    make it think more. Our cost is about $0.0002 per warm box, whatever the sheet.
 6. **There's nothing to train.** We can't fine-tune it on our labelling rule, and prompt instructions only partly
@@ -239,10 +248,10 @@ roughly in order of weight.
 - **It understands the task.** With a written rule and no examples, it finds the right material across a sheet,
   including separate pieces, and leaves out openings.
 - **The best model matches us on typical boxes:** on all 50 HF14 questions, Neon's median is 0.962 against our 0.958,
-  and it is within 0.01 of the product, or ahead, on 40 of 50. That includes the thin soffit bands of sheet 12 and
+  and on the questions it answers it is usually within 0.01 of the product or ahead. That includes the thin soffit bands of sheet 12 and
   regions with holes.
 - **It improves fast.** From Gemini 3.1 Pro to Gemini 4 Neon, mean IoU on the 10 pilot questions went from 0.745 to
-  0.915,
+  0.909 on the questions it answered,
   and parse failures dropped from 30% to near zero once a schema was added.
 
 ## Outlook
@@ -252,8 +261,8 @@ generation. Accuracy alone could stop being the reason within a generation or tw
 HF14 14 go away. Some of those, like 14, are about the labelling convention rather than vision, and a prompt with
 examples might close them sooner.
 
-What would still hold us back for a while is **cost** (two to three orders of magnitude), **latency** (tens of
-seconds to minutes, against under 2 s) and **reliability**. Remaining edge precision on hard sheets matters too. Each
+What would still hold us back for a while is **reliability** (8% of requests failing even with a retry, 28% without),
+**cost** (two to three orders of magnitude) and **latency** (tens of seconds to minutes, against under 2 s). Remaining edge precision on hard sheets matters too. Each
 is tied to how general multimodal models work today:
 - a fixed visual-token budget per image;
 - text coordinates on a 0–1,000 grid;
@@ -283,6 +292,9 @@ explaining a family to a user. That doesn't need pixel accuracy or interactive l
   high did not finish); Hydrogen and Argon at their default.
 - **Session network:** the network path in this cloud session closes connections that are silent for about 100 s.
   Latency figures count only the attempt that succeeded; failed attempts are excluded from latency and visible cost.
+  Neon's failures were 503s returned by Google, not this network path.
+- **Failures count as failures:** a request that failed was not asked again for scoring. Earlier drafts of this doc
+  re-asked 503s; those re-asked answers are kept in the result files (`reask_iou`) but not counted.
 - **Unconfirmed prices:** the Gemini prices come from third-party pages, not from Google's pricing page. Runpod's
   $0.75/hr is its public list price for the 24 GB class; we didn't read the actual charge from the account, and the
   endpoint's configured idle timeout wasn't checked.
