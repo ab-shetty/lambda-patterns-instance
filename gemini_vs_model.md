@@ -10,7 +10,8 @@ them.
 - **One sheet holds most of the remaining gap:** on HF14 14 Neon misreads which parts belong to the family and scores
   about 0.46 on every question it answered.
 
-It took a median **70 s per box** (p90 168 s) against **1.7 s** for our warm Runpod endpoint, about 40× slower. It
+It took a median **70 s per box** against **1.7 s** for our warm Runpod endpoint, about 40× slower, and one box in ten
+took longer than **168 s** (p90) against our **3.5 s**. It
 costs about **$0.09 per answered box** in tokens against about **$0.0002**, roughly 400× more.
 
 So accuracy on the boxes it does answer is no longer the main obstacle. What remains:
@@ -130,16 +131,23 @@ difference is where the vertices go.
 Our endpoint was measured on the same 10 questions, run twice in a row (2026-12-04): 20 boxes, the first after the
 worker had been idle. Its scores matched the evaluation exactly (0.962).
 
-| | Median | Range | Notes |
-|---|---|---|---|
-| **Product v4, Runpod warm, round trip** | **1.7 s** | 1.2–8.5 s | Measured from our client: upload, queue (median 0.03 s), GPU, response |
-| Product v4, Runpod warm, GPU time | 0.99 s | 0.48–7.2 s | 3-scale inference plus post-processing |
-| Product v4, Runpod first box after idle | 18 s | – | 13 s waiting for the worker; a fully cold worker took ~36 s earlier |
-| Gemini 4 Neon, medium thinking | 32 s | 18–279 s | Answered boxes; 1 of 10 failed with a 503, 2 needed the automatic retry |
-| Gemini 4 Carbon, medium thinking | 191 s | 91–295 s | Successful attempts only; 2 of 10 never finished within two 300 s attempts |
-| Gemini 4 Hydrogen | 35 s | 15–286 s | Default thinking |
-| Gemini 4 Argon | 161 s | 52–287 s | Default thinking |
-| Gemini 3.1 Pro | 50 s | 12–81 s | With schema |
+| | Median | p90 | Max | Notes |
+|---|---|---|---|---|
+| **Product v4, Runpod warm, round trip** | **1.7 s** | **3.5 s** | 8.5 s | Measured from our client: upload, queue (median 0.03 s), GPU, response |
+| Product v4, Runpod warm, GPU time | 0.99 s | 2.7 s | 7.2 s | 3-scale inference plus post-processing |
+| Product v4, Runpod first box after idle | 18 s | – | – | 13 s waiting for the worker; a fully cold worker took ~36 s earlier |
+| **Gemini 4 Neon, medium thinking, all 50** | **70 s** | **168 s** | 271 s | 46 answered boxes; 4 failed with a 503 |
+| Gemini 4 Neon, medium thinking, 10 pilot questions | 32 s | 110 s | 279 s | 9 answered |
+| Gemini 4 Carbon, medium thinking | 191 s | 289 s | 295 s | 8 answered; 2 never finished within two 300 s attempts |
+| Gemini 4 Hydrogen | 35 s | 119 s | 286 s | Default thinking |
+| Gemini 4 Argon | 161 s | 259 s | 287 s | Default thinking |
+| Gemini 3.1 Pro | 50 s | 74 s | 81 s | With schema |
+
+All Gemini figures are for the attempt that succeeded, so a box that needed the retry waited longer than shown, and a
+failed box returned nothing.
+
+At p90, a user of our tool waits 3.5 s; with Neon they would wait almost 3 minutes for one box in ten, about 50×
+longer. Even Neon's median (70 s) is 20 times our p90.
 
 The product's slow cases are the first box on a new large sheet. HF14 16 is 6,140 px wide, and its first box took
 7.2 s of GPU time while the image features were computed. Later boxes on the same sheet reuse the cached features and
@@ -224,8 +232,8 @@ roughly in order of weight.
      (`synth_progress.md`), and our visible-error check only tolerates 2 px.
    - A mask head has no such floor.
 3. **It's slow, and its speed is unpredictable.**
-   - Reasoning models think before answering. Neon took a median of 70 s per box on all 50 questions (p90 164 s, up
-     to 271 s); Carbon took minutes.
+   - Reasoning models think before answering. Neon took a median of 70 s per box on all 50 questions, with a p90 of
+     168 s and a maximum of 271 s; Carbon's p90 was 289 s. Our endpoint's p90 is 3.5 s.
    - Carbon at high thinking didn't finish one question in 23 minutes, and two questions timed out twice at medium.
    - An interactive tool where a user drags a box and waits can absorb 1.7 s. It can't absorb half a minute to several
      minutes, or answers that sometimes never arrive.
