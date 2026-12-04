@@ -1,19 +1,22 @@
 # Can Gemini replace our segmentation model? (2026-12-04)
 
-**Short answer: no, not today.** On 10 HF14 questions, the best Gemini model, Gemini 4 Neon, scored **0.915 mean IoU**
-against our product's **0.962**. On 9 of the 10 it is as accurate as the product (0.965 against 0.962) and beats it on
-3. On the tenth it fails badly (0.47), and so does every Gemini model. It took a median **34 s per box** against **1.7 s**
-for our warm Runpod endpoint (about 20× slower, with a tail to 279 s). It costs about **$0.08 per box** in tokens
-against about **$0.0002** (roughly 400× more).
+**Short answer: no, not today.** On all 50 HF14 questions, the best Gemini model, Gemini 4 Neon, scored **0.905 mean
+IoU** against our product's **0.953**. On a typical question it is as good as the product or better: median 0.962
+against 0.958, ahead on 19 of 50, within 0.01 on another 21. Almost the whole gap is one sheet. On HF14 14 it misreads
+which parts belong to the family and scores about 0.46 on all 5 of its questions. Without that sheet, Neon averages
+0.953 and the product 0.954.
 
-So the accuracy gap on typical boxes is nearly closed for the best model. What remains:
-- shared catastrophic misses;
-- latency that is fine for a batch job but slow and unpredictable for a tool where someone drags a box and waits;
+It took a median **70 s per box** (p90 164 s) against **1.7 s** for our warm Runpod endpoint, about 40× slower. It
+costs about **$0.09 per box** in tokens against about **$0.0002**, roughly 400× more.
+
+So accuracy on typical boxes is no longer the obstacle for the best model. What remains:
+- whole-sheet misreadings that every Gemini model shares;
+- latency that is fine for a batch job but not for a tool where someone drags a box and waits;
 - a cost per box two to three orders of magnitude higher;
-- reliability.
+- reliability: 503s from Google, retries, timeouts.
 
-Accuracy may close within a generation or two. Cost, latency and reliability are why we'd still not replace the model
-for a while.
+Accuracy may stop being a reason within a generation or two. Cost, latency and reliability are why we'd still not
+replace the model for a while.
 
 ## The question
 
@@ -24,7 +27,7 @@ reference-conditioned segmentation model plus post-processing (`scripts/product.
 
 - **Set:** HF14 with the v4 label fixes (`hf14fix4`), the same hand boxes and labels and the same scoring
   (`common.masked_iou`) as the product. The model comparison uses 10 questions spread across the set (every 5th);
-  Gemini 3.1 Pro was also run on all 50.
+  Neon, the best of them, was then run on all 50 (as was Gemini 3.1 Pro, earlier and without the schema).
 - **Input:** the full sheet as JPEG with the box drawn on it in red, plus the box coordinates in Gemini's 0–1000
   convention.
 - **Instructions:** our labelling rule (the contractor's takeoff from `synth_progress.md`):
@@ -49,6 +52,33 @@ Gemini's segmentation support was checked first:
   HF14 18 q6.
 
 ## Results
+
+### Neon on all 50 HF14 questions
+
+| | Product v4 | Gemini 4 Neon, medium thinking |
+|---|---|---|
+| Mean IoU, all 50 | **0.953** | 0.905 |
+| Median IoU | 0.958 | **0.962** |
+| Mean IoU without sheet 14 (42 questions) | **0.954** | 0.953 |
+| Mean IoU without sheets 14 and 11 (41 questions) | 0.953 | **0.959** |
+| Questions below 0.8 | 0 | 6 |
+| Latency per box | **1.7 s** median | 70 s median, 88 s mean, p90 164 s, 16–271 s |
+| Token cost | **≈ $0.0002 per box** (GPU) | $0.073 median, $0.088 mean, $0.25 max; $4.41 for the 50 |
+
+Question by question, Neon is ahead of the product on 19, within 0.01 on 21, and more than 0.02 behind on 9. Of those 9,
+6 are more than 0.1 behind:
+- **HF14 14, 5 questions at about 0.465** (the product: 0.87–0.97). This is a disagreement about what the family is. The
+  label groups the thin wood overhang bands with the wood siding panels between the windows as one material; Neon
+  outlines only the panels, which is what the box shows. It's a defensible reading, but not the labellers' convention,
+  which our model learned from data.
+- **HF14 11 q0 at 0.708** (the product: 0.991). A real miss. On a flat-roof plan Neon cut the roof into rectangles along
+  interior drawn lines, leaving strips and parts of the roof out.
+
+Reliability across the 50: 4 requests failed with a 503 from Google and had to be re-asked, and 10 more needed a
+second attempt. Neon returned holes on 18 questions.
+
+Latency on all 50 (median 70 s) is about twice the 10-question pilot's 34 s: the pilot happened to include more of the
+quick, simple sheets.
 
 ### Accuracy (10 HF14 questions)
 
@@ -186,17 +216,19 @@ roughly in order of weight.
      (`synth_progress.md`), and our visible-error check only tolerates 2 px.
    - A mask head has no such floor.
 3. **It's slow, and its speed is unpredictable.**
-   - Reasoning models think before answering. Neon took a median of 34 s per box, with a 279 s tail; Carbon took
-     minutes.
+   - Reasoning models think before answering. Neon took a median of 70 s per box on all 50 questions (p90 164 s, up
+     to 271 s); Carbon took minutes.
    - Carbon at high thinking didn't finish one question in 23 minutes, and two questions timed out twice at medium.
    - An interactive tool where a user drags a box and waits can absorb 1.7 s. It can't absorb half a minute to several
      minutes, or answers that sometimes never arrive.
 4. **It isn't reliable enough.**
    - Without a schema, 30% of Gemini 3.1 Pro's answers failed to parse.
-   - With one, Carbon still had 2 of 10 questions that never returned, and Neon got a 503 from Google on one.
+   - With one, Carbon still had 2 of 10 questions that never returned. Across Neon's 50, Google answered 4 requests with
+     a 503 and 10 more needed a second attempt.
    - All five models fail together on the same hard question (14 q2), so falling back to a second model doesn't help.
-     A miss like that is what drags Neon's mean from parity to 0.915.
-5. **Its cost is high and grows with difficulty.** Neon costs about $0.08 per box, about 400× our endpoint. Output
+     Whole-sheet misreadings like HF14 14 are what drag Neon's mean from parity to 0.905.
+5. **Its cost is high and grows with difficulty.** Neon costs about $0.09 per box ($4.41 for the 50), about 400× our
+   endpoint. Output
    tokens per box varied 6–7× across questions (2,100–13,100 for Neon, 2,300–17,100 for Carbon), because hard sheets
    make it think more. Our cost is about $0.0002 per warm box, whatever the sheet.
 6. **There's nothing to train.** We can't fine-tune it on our labelling rule, and prompt instructions only partly
@@ -206,16 +238,19 @@ roughly in order of weight.
 
 - **It understands the task.** With a written rule and no examples, it finds the right material across a sheet,
   including separate pieces, and leaves out openings.
-- **The best model matches us on typical boxes:** Neon is within 0.01 of the product, or ahead, on 9 of 10 questions,
-  including the thin soffit bands of sheet 12 (0.935 against 0.939) and a region with holes (18 q6).
-- **It improves fast.** From Gemini 3.1 Pro to Gemini 4 Neon, mean IoU on the 10 questions went from 0.745 to 0.915,
+- **The best model matches us on typical boxes:** on all 50 HF14 questions, Neon's median is 0.962 against our 0.958,
+  and it is within 0.01 of the product, or ahead, on 40 of 50. That includes the thin soffit bands of sheet 12 and
+  regions with holes.
+- **It improves fast.** From Gemini 3.1 Pro to Gemini 4 Neon, mean IoU on the 10 pilot questions went from 0.745 to
+  0.915,
   and parse failures dropped from 30% to near zero once a schema was added.
 
 ## Outlook
 
-Neon changes the accuracy picture: on typical boxes the gap is already about closed, and from 3.1 Pro to Neon took one
-generation. Accuracy alone could stop being the reason within a generation or two, once the shared misses like 14 q2
-go away.
+Neon changes the accuracy picture: on typical boxes the gap is already closed, and from 3.1 Pro to Neon took one
+generation. Accuracy alone could stop being the reason within a generation or two, once whole-sheet misreadings like
+HF14 14 go away. Some of those, like 14, are about the labelling convention rather than vision, and a prompt with
+examples might close them sooner.
 
 What would still hold us back for a while is **cost** (two to three orders of magnitude), **latency** (tens of
 seconds to minutes, against under 2 s) and **reliability**. Remaining edge precision on hard sheets matters too. Each
@@ -234,16 +269,16 @@ bar than "gets the idea right".
 
 What would change this conclusion: a Gemini (or other) model that scores ≥ 0.95 on HF14 with no catastrophic misses,
 at under ~5 s and a few cents or less per box. The re-test is one command (see "How it was tested"), and it is worth
-re-running when a new generation ships. The next step short of that is to run Neon on all 50 HF14 questions and the
-val sheets, to see how often misses like 14 q2 happen.
+re-running when a new generation ships. The next step short of that is to run Neon on the val sheets, to see how often
+misreadings like HF14 14 happen on another set.
 
 A narrower use is realistic sooner: an LLM as a reviewer, for example flagging boxes where our output looks wrong or
 explaining a family to a user. That doesn't need pixel accuracy or interactive latency.
 
 ## Caveats
 
-- **Small sample:** 10 questions per model is a pilot. One shared miss moves a model's mean by about 0.05, so Neon's
-  true average on a larger set could land well above or below 0.915.
+- **Sample size:** the cross-model comparison uses 10 questions; only Neon and the product were compared on all 50.
+  HF14 has 14 sheets, and one sheet (14) holds most of Neon's gap, so another set could tell a different story.
 - **Not tuned per model:** one prompt was used for all models. Neon and Carbon ran only at medium thinking (Carbon at
   high did not finish); Hydrogen and Argon at their default.
 - **Session network:** the network path in this cloud session closes connections that are silent for about 100 s.
