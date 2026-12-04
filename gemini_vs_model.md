@@ -103,19 +103,36 @@ large drawing and a spatial task, Carbon thinks for minutes. Lower effort is fas
 
 ### Cost
 
-Gemini 4 Carbon is priced at $4 per million input tokens and $20 per million output tokens since 2026-12-01, with
-thinking billed as output. That figure is from third-party pricing pages; we could not confirm it on Google's own
-pricing page.
+Token prices, per million tokens (input / output, thinking billed as output). These come from third-party pricing
+pages; we could not confirm any of them on Google's own pricing page.
 
-| | Per box (median) | Spread | 10-box pilot |
+| Model | Input | Output | Notes |
 |---|---|---|---|
-| Gemini 4 Carbon, medium thinking | ~1,840 input + ~4,700 output tokens ≈ **$0.10** | 2,300–17,100 output tokens ≈ $0.05–0.35 | **$1.20** for the 8 answers |
+| Gemini 4 Carbon | $4 | $20 | Since 2026-12-01 ($2 / $10 introductory before) |
+| Gemini 4 Argon | $4 | $20 | Same schedule as Carbon |
+| Gemini 4 Hydrogen | $1.50 | $7.50 | One source says Google hasn't officially announced this price |
+| Gemini 3.1 Pro | $2 | $12 | Prompts up to 200K tokens |
 
-The $1.20 excludes attempts that timed out, which are probably billed too: 6 attempts in this pilot, including the
-2 questions that never finished.
+Every model saw the same prompt: about 1,840 input tokens per box (1,530 for 3.1 Pro), of which about 1,080 are the
+image. What differs is how much each model thinks.
 
-Carbon spent 57,000 output tokens on the 8 answers, a mean of $0.15 per box. At that rate 1,000 boxes cost about
-$150 in tokens, before retries.
+| | Per box (median) | Per box (mean) | Spread | 10-box pilot |
+|---|---|---|---|---|
+| Gemini 4 Carbon, medium thinking | ~4,700 output tokens ≈ **$0.10** | $0.15 | $0.05–0.35 | $1.20 for 8 answers |
+| Gemini 4 Hydrogen | ~5,500 output tokens ≈ **$0.04** | $0.10 | $0.025–0.49 | $1.02 |
+| Gemini 4 Argon | ≥ $0.012 | ≥ $0.014 | – | ≥ $0.14 |
+| Gemini 3.1 Pro | ≥ $0.005 | ≥ $0.007 | – | ≥ $0.07 |
+
+How to read the table:
+- **Carbon:** the $1.20 excludes attempts that timed out, which are probably billed too. That was 6 attempts in this
+  pilot, including the 2 questions that never finished.
+- **Hydrogen:** its median is low, but one hard question (HF14 16 q1) used 65,000 output tokens, about $0.49 on its own.
+- **Argon and 3.1 Pro: lower bounds.** Their responses report no thinking tokens. A single check call on HF14 18 q1
+  returned `thoughtsTokenCount` empty for both, while Hydrogen reported 3,729. Yet Argon took a median of 161 s per
+  answer, which suggests a lot of hidden thinking. If that thinking is billed, as it is for the other models, their
+  real cost is higher than shown, possibly close to Carbon's. Neon wasn't costed.
+
+At the mean rates, 1,000 boxes cost about $150 with Carbon and $100 with Hydrogen, before retries.
 
 **Our Runpod endpoint.** The worker runs on a MIG 24 GB slice of an RTX PRO 6000. Runpod lists the 24 GB serverless
 class ("L4, A5000, 3090, MIG 24GB") at $0.75 per hour, about $0.00021 per second (pricing page updated 2026-12-03).
@@ -131,9 +148,11 @@ Billing runs per second, from worker start until it stops:
 | Product v4, per cold start | ≈ $0.003–0.008 | 13–36 s of start-up, once per burst of use |
 | Product v4, idle tail per session | ≈ $0.001 (5 s) to $0.025 (120 s) | Once per burst of use, not per box |
 | Gemini 4 Carbon, medium thinking | ≈ $0.10 median, $0.15 mean | Token cost only; failed attempts extra |
+| Gemini 4 Hydrogen | ≈ $0.04 median, $0.10 mean | Token cost only |
+| Gemini 4 Argon / Gemini 3.1 Pro | ≥ $0.012 / ≥ $0.005 | Lower bounds: thinking tokens not reported |
 
 For 1,000 boxes, that's about $0.21 of warm GPU time for the product (plus a few cents of start-ups and idle tails)
-against about $150 in Carbon tokens: roughly 700× cheaper. The product's cost per box barely changes with sheet
+against about $150 in Carbon tokens or $100 in Hydrogen tokens: roughly 500–700× cheaper. The product's cost per box barely changes with sheet
 difficulty; Carbon's varies 7× because hard sheets make it think more.
 
 ## Why Gemini falls short
@@ -219,6 +238,9 @@ explaining a family to a user. That doesn't need pixel accuracy or interactive l
   [Hacker News](https://news.ycombinator.com/item?id=50541790)
 - Runpod: [serverless GPU pricing](https://www.runpod.io/serverless/gpu-pricing),
   [serverless billing](https://docs.runpod.io/serverless/pricing)
+- Hydrogen, Argon and 3.1 Pro pricing: [Layer3 Labs (Hydrogen)](https://www.layer3labs.io/guides/gemini-4-hydrogen-pricing),
+  [Apidog (Argon)](https://apidog.com/blog/gemini-4-argon-pricing/),
+  [PricePerToken (3.1 Pro)](https://pricepertoken.com/pricing-page/model/google-gemini-3.1-pro-preview)
 - Carbon pricing: [Apidog](https://apidog.com/blog/gemini-4-carbon-pricing/),
   [Vucense](https://vucense.com/models/gemini-4-carbon/),
   [LeanOpsTech](https://leanopstech.com/blog/gemini-4-carbon-argon-price-increase/)
