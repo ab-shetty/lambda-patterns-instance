@@ -193,7 +193,10 @@ def parse(text, w, h):
     return out
 
 
-def call_plain(model, jpg, prompt, schema=None, timeout=300, tries=2):
+PLAIN_TIMEOUT = [300]
+
+
+def call_plain(model, jpg, prompt, schema=None, timeout=None, tries=2):
     """One plain generateContent request (no streaming / background), thinking at THINKING[0]."""
     gc = {"responseMimeType": "application/json", "mediaResolution": "MEDIA_RESOLUTION_HIGH"}
     if THINKING[0] != "default":
@@ -208,7 +211,7 @@ def call_plain(model, jpg, prompt, schema=None, timeout=300, tries=2):
         try:
             req = urllib.request.Request(URL.format(model=model), data=body, method="POST",
                                          headers={"Content-Type": "application/json", "x-goog-api-key": "proxy-injected"})
-            d = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+            d = json.loads(urllib.request.urlopen(req, timeout=timeout or PLAIN_TIMEOUT[0]).read())
             text = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought"))
             u = d.get("usageMetadata", {}); u.update(latency=round(time.time() - t0, 1), attempts=attempt + 1, first_byte=None)
             return text, u
@@ -255,6 +258,7 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument("split"); ap.add_argument("model")
     ap.add_argument("--limit", type=int, default=0); ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--mode", default="poly", choices=["poly", "mask"])
+    ap.add_argument("--timeout", type=int, default=300, help="seconds per plain request")
     ap.add_argument("--api", default="plain", choices=["plain", "background", "stream"])
     ap.add_argument("--thinking", default="default", help="thinking_level for the background API (minimal/low/medium/high/xhigh;"
                     " 'default' sends none -- 'high' on Carbon was still running after 23 min on one question)")
@@ -262,6 +266,7 @@ def main():
     a = ap.parse_args()
     CALL[0] = {"plain": call_plain, "background": call_bg, "stream": call}[a.api]
     THINKING[0] = a.thinking
+    PLAIN_TIMEOUT[0] = a.timeout
     common.WITH_BOX[0] = True
     common.MAPS = Path("data/floz-diag/fgavg78")    # common.load reads the 4096 map too (unused here)
     jobs = []
