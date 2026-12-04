@@ -97,6 +97,60 @@ def call(model, jpg, prompt, idle=90, schema=None, tries=4):
     raise RuntimeError(f"gemini call failed after {tries} attempts: {err}")
 
 
+IX = "https://generativelanguage.googleapis.com/v1beta/interactions"
+IX_HEAD = {"Content-Type": "application/json", "x-goog-api-key": "proxy-injected", "Api-Revision": "2026-05-20"}
+THINKING = ["high"]
+
+
+def _jsonschema(sch):
+    return {k: (v.lower() if k == "type" else _jsonschema(v)) for k, v in sch.items()} if isinstance(sch, dict) else sch
+
+
+def call_bg(model, jpg, prompt, schema=None, poll=2.0, max_wait=1800, tries=3):
+    """Interactions API in background mode (2026-12-04): the create call returns at once and the result is polled, so no
+    connection stays open while the model thinks (the session proxy closes connections silent for ~100 s, and Carbon thinks
+    longer than that before its first byte). latency = from create to the poll that sees it completed (poll granularity 2 s)."""
+    body = {"model": model, "background": True, "store": True,
+            "input": [{"type": "text", "text": prompt},
+                      {"type": "image", "data": base64.b64encode(jpg).decode(), "mime_type": "image/jpeg"}],
+            **({"generation_config": {"thinking_level": THINKING[0]}} if THINKING[0] != "default" else {})}
+    if schema:
+        body["response_format"] = {"type": "text", "mime_type": "application/json", "schema": _jsonschema(schema)}
+    err = None
+    for attempt in range(tries):
+        try:
+            t0 = time.time()
+            r = urllib.request.urlopen(urllib.request.Request(IX, data=json.dumps(body).encode(), method="POST", headers=IX_HEAD),
+                                       timeout=90)
+            iid = json.loads(r.read())["id"]
+            while time.time() - t0 < max_wait:
+                time.sleep(poll)
+                try:
+                    g = json.loads(urllib.request.urlopen(urllib.request.Request(f"{IX}/{iid}", headers=IX_HEAD), timeout=60).read())
+                except Exception:
+                    continue                                   # a dropped poll is harmless: poll again
+                if g.get("status") != "in_progress":
+                    break
+            lat = round(time.time() - t0, 1)
+            if g.get("status") != "completed":
+                raise RuntimeError(f"status {g.get('status')} errors {g.get('errors')}")
+            text = "".join(c.get("text", "") for st in g.get("steps", []) if st.get("type") == "model_output"
+                           for c in st.get("content", []) if c.get("type") == "text")
+            u = g.get("usage", {})
+            usage = {"promptTokenCount": u.get("total_input_tokens"),
+                     "candidatesTokenCount": u.get("total_output_tokens"), "thoughtsTokenCount": u.get("total_thought_tokens"),
+                     "totalTokenCount": u.get("total_tokens"), "latency": lat, "attempts": attempt + 1, "first_byte": None}
+            try:                                               # free the stored interaction
+                urllib.request.urlopen(urllib.request.Request(f"{IX}/{iid}", method="DELETE", headers=IX_HEAD), timeout=30)
+            except Exception:
+                pass
+            return text, usage
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+            time.sleep(5)
+    raise RuntimeError(f"interaction failed after {tries} attempts: {err}")
+
+
 def parse_masks(text, w, h):
     """Native segmentation output: [{box_2d: [y0, x0, y1, x1] (0-1000), mask: base64 PNG inside the box (0-255), label}]."""
     t = re.sub(r"^```(json)?|```$", "", text.strip(), flags=re.M).strip()
@@ -139,6 +193,9 @@ def parse(text, w, h):
     return out
 
 
+CALL = [None]
+
+
 def one(args):
     split, model, idx, img, ref, tgt, box, mode = args
     h, w = img.shape[:2]
@@ -151,10 +208,10 @@ def one(args):
     t0 = time.time()
     try:
         if mode == "mask":
-            text, usage = call(model, jpg, MASK_PROMPT.format(box=nb))
+            text, usage = CALL[0](model, jpg, MASK_PROMPT.format(box=nb))
             pred = parse_masks(text, w, h); polys = []
         else:
-            text, usage = call(model, jpg, PROMPT.format(box=nb), schema=SCHEMA)
+            text, usage = CALL[0](model, jpg, PROMPT.format(box=nb), schema=SCHEMA)
             polys = parse(text, w, h)
             pred = rasterize([{"outer": np.round(p["outer"]).astype(int).tolist(),
                                "holes": [np.round(hh).astype(int).tolist() for hh in p["holes"]]} for p in polys], (h, w))
@@ -174,8 +231,13 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument("split"); ap.add_argument("model")
     ap.add_argument("--limit", type=int, default=0); ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--mode", default="poly", choices=["poly", "mask"])
+    ap.add_argument("--api", default="background", choices=["background", "stream"])
+    ap.add_argument("--thinking", default="default", help="thinking_level for the background API (minimal/low/medium/high/xhigh;"
+                    " 'default' sends none -- 'high' on Carbon was still running after 23 min on one question)")
     ap.add_argument("--every", type=int, default=1, help="take every Nth question (a spread-out pilot)")
     a = ap.parse_args()
+    CALL[0] = call_bg if a.api == "background" else call
+    THINKING[0] = a.thinking
     common.WITH_BOX[0] = True
     common.MAPS = Path("data/floz-diag/fgavg78")    # common.load reads the 4096 map too (unused here)
     jobs = []
