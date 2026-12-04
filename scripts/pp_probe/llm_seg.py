@@ -193,6 +193,30 @@ def parse(text, w, h):
     return out
 
 
+def call_plain(model, jpg, prompt, schema=None, timeout=300, tries=2):
+    """One plain generateContent request (no streaming / background), thinking at THINKING[0]."""
+    gc = {"responseMimeType": "application/json", "mediaResolution": "MEDIA_RESOLUTION_HIGH"}
+    if THINKING[0] != "default":
+        gc["thinkingConfig"] = {"thinkingLevel": THINKING[0]}
+    if schema:
+        gc["responseSchema"] = schema
+    body = json.dumps({"contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": "image/jpeg",
+                       "data": base64.b64encode(jpg).decode()}}]}], "generationConfig": gc}).encode()
+    err = None
+    for attempt in range(tries):
+        t0 = time.time()
+        try:
+            req = urllib.request.Request(URL.format(model=model), data=body, method="POST",
+                                         headers={"Content-Type": "application/json", "x-goog-api-key": "proxy-injected"})
+            d = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+            text = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought"))
+            u = d.get("usageMetadata", {}); u.update(latency=round(time.time() - t0, 1), attempts=attempt + 1, first_byte=None)
+            return text, u
+        except Exception as e:
+            err = f"{type(e).__name__}: {e} (after {time.time() - t0:.0f}s)"
+    raise RuntimeError(err)
+
+
 CALL = [None]
 
 
@@ -231,12 +255,12 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument("split"); ap.add_argument("model")
     ap.add_argument("--limit", type=int, default=0); ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--mode", default="poly", choices=["poly", "mask"])
-    ap.add_argument("--api", default="background", choices=["background", "stream"])
+    ap.add_argument("--api", default="plain", choices=["plain", "background", "stream"])
     ap.add_argument("--thinking", default="default", help="thinking_level for the background API (minimal/low/medium/high/xhigh;"
                     " 'default' sends none -- 'high' on Carbon was still running after 23 min on one question)")
     ap.add_argument("--every", type=int, default=1, help="take every Nth question (a spread-out pilot)")
     a = ap.parse_args()
-    CALL[0] = call_bg if a.api == "background" else call
+    CALL[0] = {"plain": call_plain, "background": call_bg, "stream": call}[a.api]
     THINKING[0] = a.thinking
     common.WITH_BOX[0] = True
     common.MAPS = Path("data/floz-diag/fgavg78")    # common.load reads the 4096 map too (unused here)
@@ -255,7 +279,7 @@ def main():
             print(f"{r['sheet']:3d} q{r['q']}  IoU {r['iou']:.4f}  latency {r['latency']}s (attempts {r['attempts']})  verts {r['verts']}"
                   f" holes {r['holes']}  tokens in {r['in_tokens']} out {r['out_tokens']}"
                   + (f"  ERR {r['err']}" if r["err"] else ""), flush=True)
-    tag = f"{a.model}_{a.mode}" + (f"_every{a.every}" if a.every > 1 else "") + (f"_lim{a.limit}" if a.limit else "")
+    tag = f"{a.model}_{a.mode}_{a.thinking}" + (f"_every{a.every}" if a.every > 1 else "") + (f"_lim{a.limit}" if a.limit else "")
     out = Path(f"scripts/pp_probe/rows_llm_{a.split}_{tag}.json")
     json.dump(rows, open(out, "w"))
     lat = [r["latency"] for r in rows if r["latency"]]
