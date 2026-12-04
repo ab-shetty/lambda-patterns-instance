@@ -52,7 +52,7 @@ Gemini's segmentation support was checked first:
 | Gemini 4 Carbon, medium thinking | 0.713 (failures scored 0) | 0.892 | 8/10 (2 timed out twice at 300 s) |
 | Gemini 4 Hydrogen | 0.868 | 0.856 | 10/10 |
 | Gemini 4 Argon | 0.865 | 0.844 | 10/10 |
-| Gemini 3.1 Pro | 0.745 | – | 10/10 |
+| Gemini 3.1 Pro | 0.745 | 0.752 | 10/10 |
 
 On all 50 questions, product v4 averages 0.953. An earlier full run of Gemini 3.1 Pro without the response schema
 scored 0.446: 15 of 50 answers came back as JSON we couldn't parse, and the 35 that parsed averaged 0.637.
@@ -75,8 +75,8 @@ scored 0.446: 15 of 50 answers came back as JSON we couldn't parse, and the 35 t
 Gemini beats the product on 2 of the 10 questions (14 q8 by every Gemini 4 model, 25 q2 by Argon). The product
 wins the other 8, often by a wide margin. All Gemini models misread 14 q2 in the same way (about 0.45).
 
-Vertex counts are similar: the product's median is 9 on these 10 questions, Gemini 4's 17–19. The difference is
-where the vertices go, not how many there are.
+Gemini 4 isn't losing for lack of vertices: its median is 17–19 per question against the product's 9. The
+difference is where the vertices go.
 
 ### Latency (time per box)
 
