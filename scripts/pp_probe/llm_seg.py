@@ -277,9 +277,11 @@ def main():
     jobs = jobs[::a.every]
     if a.limit:
         jobs = jobs[:a.limit]
+    from concurrent.futures import as_completed
     with ThreadPoolExecutor(a.workers) as ex:
         rows = []
-        for r in ex.map(one, jobs):
+        for fut in as_completed([ex.submit(one, j) for j in jobs]):   # print each question as soon as it finishes
+            r = fut.result()
             rows.append(r)
             print(f"{r['sheet']:3d} q{r['q']}  IoU {r['iou']:.4f}  latency {r['latency']}s (attempts {r['attempts']})  verts {r['verts']}"
                   f" holes {r['holes']}  tokens in {r['in_tokens']} out {r['out_tokens']}"
