@@ -15,8 +15,12 @@ sheet 12 q0 / q1 0.9311 / 0.9490 vs 0.9323 / 0.9472 GPU-scored, CPU float32 vs G
    - Workers: max 1, active (always-on) 0; idle timeout ~120 s, so boxes in one session reuse a warm worker; FlashBoot on.
    - Execution timeout 600 s; container disk 20 GB.
    - Advanced -> allowed CUDA versions: 12.8 and newer (the image is built on CUDA 12.8; older host drivers can't run it).
-   - Environment: `HF_TOKEN` = a Hugging Face read token for the private model repo
-     (`abshetty/floz-refunet-swint-fgavg78`), preferably as a Runpod secret.
+   - Model (cached models, fastest cold start): `abshetty/floz-refunet-swint-fgavg78`, with a Hugging Face read token for
+     the private repo. Runpod pre-downloads it on the host and mounts it under `/runpod-volume/huggingface-cache`; the
+     download is not billed, and the worker reads it from there instead of downloading at every start.
+   - Environment: `HF_TOKEN` = the same read token, preferably as a Runpod secret (fallback download if the cache is not
+     there).
+   - FlashBoot on (the console's default).
 4. Copy the endpoint ID.
 
 Later code changes reach the endpoint through a new GitHub release (Runpod rebuilds on releases).

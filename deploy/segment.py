@@ -47,17 +47,32 @@ class Segmenter:
         self._decoded = {}
 
     @classmethod
-    def from_hub(cls, repo=HUB_REPO, out="/tmp/fgavg78.pth", **kw):
-        """Rebuild the .pth from the published safetensors + config.json (as scripts/hf_ckpt_to_pth.py)."""
-        if not os.path.exists(out):
-            import json
+    def from_hub(cls, repo=HUB_REPO, timings=None, **kw):
+        """The published safetensors + config.json, loaded straight into the model (no .pth round trip). Looks first in
+        Runpod's model cache (the endpoint's Model field set to the repo: the files are pre-downloaded on the host, mounted
+        under /runpod-volume/huggingface-cache and not billed), then downloads from the Hub (HF_TOKEN for the private repo)."""
+        import glob
+        import json
+        from safetensors.torch import load_file
+        t = time.perf_counter()
+        cache = os.environ.get("RUNPOD_HF_CACHE", "/runpod-volume/huggingface-cache/hub")
+        snaps = sorted(glob.glob(os.path.join(cache, "models--" + repo.replace("/", "--"), "snapshots", "*", "model.safetensors")))
+        if snaps:
+            w, src = snaps[-1], "runpod model cache"
+            cfg_path = os.path.join(os.path.dirname(w), "config.json")
+        else:
             from huggingface_hub import hf_hub_download
-            from safetensors.torch import load_file
             tok = os.environ.get("HF_TOKEN") or None
-            w = hf_hub_download(repo, "model.safetensors", token=tok)
-            cfg = json.load(open(hf_hub_download(repo, "config.json", token=tok)))
-            torch.save({"model": load_file(w), "args": cfg["args"], "epoch": cfg.get("epoch")}, out)
-        return cls(out, **kw)
+            w, src = hf_hub_download(repo, "model.safetensors", token=tok), "hub download"
+            cfg_path = hf_hub_download(repo, "config.json", token=tok)
+        cfg = json.load(open(cfg_path))
+        t_files = time.perf_counter()
+        dev = kw.pop("device", None) or ("cuda" if torch.cuda.is_available() else "cpu")
+        ck = {"model": load_file(w, device=str(dev)), "args": cfg["args"], "epoch": cfg.get("epoch")}
+        seg = cls(ck, device=dev, **kw)
+        if timings is not None:
+            timings.update(weights_source=src, weights_s=round(t_files - t, 2), model_load_s=round(time.perf_counter() - t_files, 2))
+        return seg
 
     def _image(self, data):
         key = hashlib.sha1(data).hexdigest()

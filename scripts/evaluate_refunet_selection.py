@@ -64,7 +64,9 @@ def tta_transforms(n):
 
 
 def load_refunet(checkpoint_path, device):
-    checkpoint = torch.load(checkpoint_path, map_location=device)
+    """checkpoint_path: a .pth path, or an already-loaded checkpoint dict {"model": state_dict, "args": {...}} (the deploy
+    worker builds it straight from the Hub safetensors, without a .pth round trip)."""
+    checkpoint = checkpoint_path if isinstance(checkpoint_path, dict) else torch.load(checkpoint_path, map_location=device)
     args = checkpoint.get("args", {})
     if args.get("model", "unet") == "crossattn":
         model = RefCrossAttnUNet(width=int(args.get("width", 128)), pretrained=False,
