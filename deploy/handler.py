@@ -27,8 +27,8 @@ import torch
 from segment import Segmenter, product
 
 # Threads sized to the worker's vCPUs, not to the host's 128 visible CPUs: torch defaulted to 64 threads and OpenCV to 128 on
-# a 4-vCPU worker (the per-sheet colour step took 5 s there vs 0.5 s on 4 local CPUs). The container exposes no quota, so the
-# count comes from WORKER_CPUS (Dockerfile: 4, the console's figure for the 24 GB MIG worker), else the affinity / cgroup.
+# the MIG worker (the per-sheet colour step spiked to 5 s). The container exposes no quota, so the count comes from WORKER_CPUS
+# (Dockerfile: 16, measured best; 4 was 3-6x slower), else the affinity / cgroup.
 import cv2
 NCPU = min(16, product.usable_cpus())          # more threads never helped these ops; a shared host only adds contention
 torch.set_num_threads(NCPU)
