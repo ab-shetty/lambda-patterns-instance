@@ -1,4 +1,4 @@
-# Can Gemini replace our segmentation model? (2026-12-04)
+# Can Gemini replace our segmentation model? (2026-12-04; endpoint figures updated 2026-12-06)
 
 **Short answer: no, not today.** On all 50 HF14 questions, the best Gemini setup we found, Gemini 4 Neon at its lowest
 thinking level (`low`), scored **0.914 mean IoU** against our product's **0.953**. Failed requests count as failures
@@ -10,13 +10,13 @@ thinking level (`low`), scored **0.914 mean IoU** against our product's **0.953*
 - **Low thinking beats medium:** about the same accuracy where both answered (0.916 against 0.908), 4× faster at the
   median, half the cost, and no failures in this run against 4 at medium.
 
-But it took a median **18 s per box**, and one box in ten took longer than **138 s** (p90), against **1.7 s** and
-**3.5 s** for our warm Runpod endpoint: about 10× slower at the median and 40× at p90. It costs about **$0.04 per box**
-in tokens against about **$0.0002**, roughly 200× more.
+But it took a median **18 s per box**, and one box in ten took longer than **138 s** (p90), against **1.25 s** and
+**2.95 s** for our warm Runpod endpoint: about 14× slower at the median and 47× at p90. It costs about **$0.04 per box**
+in tokens against about **$0.0006** of GPU time, roughly 70× more.
 
 So accuracy on typical boxes is no longer the main obstacle. What remains:
 - latency, above all the tail: a user can't wait more than two minutes for one box in ten;
-- a cost per box two orders of magnitude higher;
+- a cost per box about 70× higher (150–250× for the slower settings and models);
 - whole-sheet misreadings that every Gemini model shares;
 - reliability, which varies: the medium run had 4 of 50 requests fail with a 503 from Google even after a retry, the
   low run none.
@@ -75,11 +75,11 @@ levels: `low`, `medium`, `high` (its default) and `xhigh`; `minimal` is rejected
 | Mean IoU on the 46 both Neon runs answered | **0.956** | 0.916 | 0.908 |
 | Mean IoU without sheet 14 (42 questions) | **0.954** | 0.952 | – |
 | Answered but below 0.8 | 0 | 5 | 5 |
-| Latency per box, median | **1.7 s** | 18 s | 70 s |
-| Latency per box, p90 | **3.5 s** | 138 s | 168 s |
-| Latency per box, max | 8.5 s | 233 s | 271 s |
+| Latency per box, median | **1.25 s** | 18 s | 70 s |
+| Latency per box, p90 | **2.95 s** | 138 s | 168 s |
+| Latency per box, max | 6.8 s | 233 s | 271 s |
 | Output tokens per box, median | – | 1,800 | 4,400 |
-| Token cost | **≈ $0.0002 per box** (GPU) | $0.040 per box; $1.99 for 50 | $0.087 per answered box; $3.98 for 46 |
+| Token cost | **≈ $0.0006 per box** (GPU; $0.0004 median) | $0.040 per box; $1.99 for 50 | $0.087 per answered box; $3.98 for 46 |
 
 At `low`, Neon is ahead of the product on 20 questions, within 0.01 on 20, and more than 0.02 behind on 10.
 
@@ -138,14 +138,18 @@ difference is where the vertices go.
 
 ### Latency (time per box)
 
-Our endpoint was measured on the same 10 questions, run twice in a row (2026-12-04): 20 boxes, the first after the
-worker had been idle. Its scores matched the evaluation exactly (0.962).
+Our endpoint was measured on the same 10 questions, run twice in a row: 20 boxes, the first after the worker had been
+idle, so 19 warm boxes. The current figures (2026-12-06) are on the recommended endpoint settings in `deploy/README.md`: a
+48 GB MIG slice of an RTX PRO 6000, the worker's thread pools fixed at 16, weights from Runpod's model cache. Its scores
+matched the evaluation exactly (0.962), and the earlier run on the 24 GB slice to within 0.0001 IoU. Raw rows:
+`scripts/pp_probe/runpod_lat_48gb_20261206.json`.
 
 | | Median | p90 | Max | Notes |
 |---|---|---|---|---|
-| **Product v4, Runpod warm, round trip** | **1.7 s** | **3.5 s** | 8.5 s | Measured from our client: upload, queue (median 0.03 s), GPU, response |
-| Product v4, Runpod warm, GPU time | 0.99 s | 2.7 s | 7.2 s | 3-scale inference plus post-processing |
-| Product v4, Runpod first box after idle | 18 s | – | – | 13 s waiting for the worker; a fully cold worker took ~36 s earlier |
+| **Product v4, Runpod warm, round trip** | **1.25 s** | **2.95 s** | 6.8 s | Measured from our client: upload, queue (median 0.03 s), GPU, response |
+| Product v4, Runpod warm, GPU time | 0.75 s | 2.3 s | 5.7 s | 3-scale inference plus post-processing |
+| Product v4, earlier (24 GB slice, 2026-12-04), warm round trip | 1.7 s | 3.5 s | 8.5 s | Before the start-up and thread fixes; GPU time 0.99 / 2.7 / 7.2 s |
+| Product v4, first box after idle (not a warm figure) | 2.3–3.2 s if resumed, 12–18 s if not | – | – | FlashBoot resumed the paused worker in 2 of 4 tries; otherwise Runpod starts a new container. See `deploy/README.md` |
 | **Gemini 4 Neon, low thinking, all 50** | **18 s** | **138 s** | 233 s | All 50 answered; 3 needed the retry |
 | Gemini 4 Neon, medium thinking, all 50 | 70 s | 168 s | 271 s | 46 answered boxes; 4 failed with a 503 |
 | Gemini 4 Neon, medium thinking, 10 pilot questions | 32 s | 110 s | 279 s | 9 answered |
@@ -157,13 +161,13 @@ worker had been idle. Its scores matched the evaluation exactly (0.962).
 All Gemini figures are for the attempt that succeeded, so a box that needed the retry waited longer than shown, and a
 failed box returned nothing.
 
-At p90, a user of our tool waits 3.5 s. With Neon at its fastest setting they would wait more than 2 minutes for one
-box in ten, about 40× longer, and its median (18 s) is still 5 times our p90. Lowering the thinking level shrinks the
+At p90, a user of our tool waits 2.95 s. With Neon at its fastest setting they would wait more than 2 minutes for one
+box in ten, about 47× longer, and its median (18 s) is still 6 times our p90. Lowering the thinking level shrinks the
 median a lot (70 s to 18 s) but barely touches the tail (168 s to 138 s).
 
-The product's slow cases are the first box on a new large sheet. HF14 16 is 6,140 px wide, and its first box took
-7.2 s of GPU time while the image features were computed. Later boxes on the same sheet reuse the cached features and
-take about 0.5 s (18 q6 after 18 q1).
+The product's slow cases are the first box on a new large sheet. HF14 16 is 6,140 px wide (a 4 MB upload), and its
+first box took 5.7 s of GPU time while the image features were computed; its repeat took 2.5 s. Later boxes on the same
+sheet reuse the cached features and take about 0.3–0.5 s (18 q6 after 18 q1).
 
 The latency is consistent with published measurements, which suggests it is not an artifact of our setup.
 Artificial Analysis measures Carbon's time to first answer token at 88 s at high effort and 27 s at medium. With a
@@ -206,28 +210,29 @@ How to read the table:
 At the mean rates, 1,000 boxes cost about $40 with Neon at low thinking, $90 at medium, $100 with Hydrogen and $150
 with Carbon, before retries.
 
-**Our Runpod endpoint.** The worker runs on a MIG 24 GB slice of an RTX PRO 6000. Runpod lists the 24 GB serverless
-class ("L4, A5000, 3090, MIG 24GB") at $0.75 per hour, about $0.00021 per second (pricing page updated 2026-12-03).
-Billing runs per second, from worker start until it stops:
+**Our Runpod endpoint.** The worker runs on a 48 GB MIG slice of an RTX PRO 6000, which the endpoint console lists at
+$1.89 per hour, about $0.000525 per second (the 24 GB fallback is $0.75 per hour). We chose 48 GB for its faster, steadier
+starts, not for warm speed; it costs 2.5× more per second. Billing runs per second, from worker start until it stops:
 - **Execution:** each box is billed for its execution time.
-- **Cold start:** billed, including the model download at start-up.
-- **Idle timeout:** the time a worker waits after its last job is billed. Runpod's default is 5 s; our README suggests
-  ~120 s so boxes in one session reuse a warm worker.
+- **Cold start:** billed. The weights come from Runpod's model cache (downloaded to the host unbilled), so a start is the
+  container plus about 3 s of our start-up; a FlashBoot resume is under a second.
+- **Idle timeout:** the time a worker waits after its last job is billed. The endpoint uses 45 s, so boxes in one
+  session reuse the running worker.
 
 | | Per box | Notes |
 |---|---|---|
-| **Product v4, warm box** | **≈ $0.0002** | 0.99 s median GPU time; $0.0001–0.0015 across the 20 boxes |
-| Product v4, per cold start | ≈ $0.003–0.008 | 13–36 s of start-up, once per burst of use |
-| Product v4, idle tail per session | ≈ $0.001 (5 s) to $0.025 (120 s) | Once per burst of use, not per box |
+| **Product v4, warm box** | **≈ $0.0006 mean, $0.0004 median** | 0.75 s median, 1.15 s mean GPU time; $0.0002–0.003 across the 19 warm boxes |
+| Product v4, per cold start | ≈ $0.0005 (resume) to $0.008 (new container) | Once per burst of use |
+| Product v4, idle tail per session | ≈ $0.024 (45 s) | Once per burst of use, not per box |
 | Gemini 4 Neon, low thinking | ≈ $0.03 median, $0.04 mean | Token cost only |
 | Gemini 4 Neon, medium thinking | ≈ $0.07 median, $0.09 mean | Token cost only |
 | Gemini 4 Carbon, medium thinking | ≈ $0.10 median, $0.15 mean | Token cost only; failed attempts extra |
 | Gemini 4 Hydrogen | ≈ $0.04 median, $0.10 mean | Token cost only |
 | Gemini 4 Argon / Gemini 3.1 Pro | ≥ $0.012 / ≥ $0.005 | Lower bounds: thinking tokens not reported |
 
-For 1,000 boxes, that's about $0.21 of warm GPU time for the product (plus a few cents of start-ups and idle tails)
-against about $40 in Neon tokens at low thinking ($90–150 at higher settings or with other models): roughly
-200–700× cheaper. The product's cost
+For 1,000 boxes, that's about $0.60 of warm GPU time for the product (plus start-ups and idle tails, a few cents per
+session) against about $40 in Neon tokens at low thinking ($90–150 at higher settings or with other models): roughly
+70–250× cheaper. On the 24 GB slice the same boxes cost about $0.30, but its cold starts were slower. The product's cost
 per box barely changes with sheet difficulty; Gemini's varies 6–7× because hard sheets make it think more.
 
 ## Why Gemini falls short
@@ -250,9 +255,9 @@ roughly in order of weight.
 3. **It's slow, and its speed is unpredictable.**
    - Reasoning models think before answering. Even at its lowest thinking level, Neon took a median of 18 s per box on
      all 50 questions, with a p90 of 138 s and a maximum of 233 s; at medium the p90 was 168 s, and Carbon's 289 s. Our
-     endpoint's p90 is 3.5 s.
+     endpoint's warm p90 is 2.95 s.
    - Carbon at high thinking didn't finish one question in 23 minutes, and two questions timed out twice at medium.
-   - An interactive tool where a user drags a box and waits can absorb 1.7 s. It can't absorb half a minute to several
+   - An interactive tool where a user drags a box and waits can absorb 1.25 s. It can't absorb half a minute to several
      minutes, or answers that sometimes never arrive.
 4. **It isn't reliable enough.**
    - Without a schema, 30% of Gemini 3.1 Pro's answers failed to parse.
@@ -263,9 +268,9 @@ roughly in order of weight.
    - All five models fail together on the same hard question (14 q2), so falling back to a second model doesn't help.
      Whole-sheet misreadings like HF14 14 (and, at medium, failures) are what drag Neon's mean below parity.
 5. **Its cost is high and grows with difficulty.** Neon costs about $0.04 per box at low thinking ($1.99 for the 50)
-   and $0.09 at medium, 200–400× our endpoint. Output
+   and $0.09 at medium, about 70–150× our endpoint. Output
    tokens per box varied 6–7× across questions (2,100–13,100 for Neon, 2,300–17,100 for Carbon), because hard sheets
-   make it think more. Our cost is about $0.0002 per warm box, whatever the sheet.
+   make it think more. Our cost is about $0.0006 per warm box, and it varies far less with the sheet.
 6. **There's nothing to train.** We can't fine-tune it on our labelling rule, and prompt instructions only partly
    carry the rule. Our model learned the rule from labelled data and can keep learning.
 
@@ -288,7 +293,7 @@ HF14 14 go away. Some of those, like 14, are about the labelling convention rath
 examples might close them sooner.
 
 What would still hold us back for a while is **latency** (an 18 s median and a 138 s p90 even at Neon's fastest
-setting, against 1.7 s and 3.5 s), **cost** (two orders of magnitude) and **reliability** (0–8% of requests failing
+setting, against 1.25 s and 2.95 s), **cost** (70× or more) and **reliability** (0–8% of requests failing
 even with a retry, depending on the day). Remaining edge precision on hard sheets matters too. Each
 is tied to how general multimodal models work today:
 - a fixed visual-token budget per image;
@@ -300,7 +305,7 @@ text coordinates, and does so in seconds, without giving up its general understa
 
 Gemini's native box-plus-mask output is a step in that direction, but its docs give no accuracy figures, and the
 models still see a downsampled image. Rapid improvement between generations (3.1 Pro → 4) makes a big jump plausible
-within a few years. Matching a specialized model at 0.95+ IoU, at 1.7 s and $0.0002 per box, in an interactive tool, is a much higher
+within a few years. Matching a specialized model at 0.95+ IoU, at about 1 s and well under a cent per box, in an interactive tool, is a much higher
 bar than "gets the idea right".
 
 What would change this conclusion: a Gemini (or other) model that scores ≥ 0.95 on HF14 with no catastrophic misses,
@@ -325,8 +330,11 @@ explaining a family to a user. That doesn't need pixel accuracy or interactive l
 - **Failures count as failures:** a request that failed was not asked again for scoring. Earlier drafts of this doc
   re-asked 503s; those re-asked answers are kept in the result files (`reask_iou`) but not counted.
 - **Unconfirmed prices:** the Gemini prices come from third-party pages, not from Google's pricing page. Runpod's
-  $0.75/hr is its public list price for the 24 GB class; we didn't read the actual charge from the account, and the
-  endpoint's configured idle timeout wasn't checked.
+  $1.89/hr (48 GB) and $0.75/hr (24 GB) are the prices shown in the endpoint console; we didn't read the actual charge
+  from the account.
+- **Warm latency only:** the comparison uses our warm endpoint, the state during a session. The first box after the
+  worker has been idle adds 1–2 s when FlashBoot resumes it and 11–17 s when Runpod starts a new container
+  (`deploy/README.md`). Even that worst case is under Neon's median.
 
 ## Sources
 
@@ -340,7 +348,8 @@ explaining a family to a user. That doesn't need pixel accuracy or interactive l
   [llm-stats](https://llm-stats.com/models/gemini-4-carbon),
   [Hacker News](https://news.ycombinator.com/item?id=50541790)
 - Runpod: [serverless GPU pricing](https://www.runpod.io/serverless/gpu-pricing),
-  [serverless billing](https://docs.runpod.io/serverless/pricing)
+  [serverless billing](https://docs.runpod.io/serverless/pricing),
+  [endpoint settings](https://docs.runpod.io/serverless/endpoints/endpoint-configurations)
 - Neon pricing: [Apidog](https://apidog.com/blog/gemini-4-neon-pricing/),
   [BrainDetox](https://braindetox.kr/en/posts/gemini_4_neon_release_pricing.html)
 - Hydrogen, Argon and 3.1 Pro pricing: [Layer3 Labs (Hydrogen)](https://www.layer3labs.io/guides/gemini-4-hydrogen-pricing),
