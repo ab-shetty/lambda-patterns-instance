@@ -55,7 +55,7 @@ def main():
         t_sent = time.time()
         out = be.run(data, box)
         row = {"box": k, "round_trip_s": out["round_trip_s"], "runpod_delay_s": out["runpod_delay_s"],
-               "timing_s": out.get("timing_s"), "gpu_mem": out.get("gpu_mem"), "vertices": out.get("vertices")}
+               "device": out.get("device"), "timing_s": out.get("timing_s"), "gpu_mem": out.get("gpu_mem"), "vertices": out.get("vertices")}
         if "startup_s" in out:
             st = row["startup_s"] = out["startup_s"]
             if "process_start_epoch" in st:          # needs the two clocks to agree to ~0.1 s (both NTP-synced)
