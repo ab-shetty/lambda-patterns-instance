@@ -26,8 +26,9 @@ import torch
 
 from segment import Segmenter, product
 
-# Threads sized to the CPU quota, not to the host's 128 visible CPUs: torch defaulted to 64 threads and OpenCV to 128, and
-# the slice's quota throttled the worker (the per-sheet colour step took 5 s on the worker vs 0.5 s on 4 local CPUs).
+# Threads sized to the worker's vCPUs, not to the host's 128 visible CPUs: torch defaulted to 64 threads and OpenCV to 128 on
+# a 4-vCPU worker (the per-sheet colour step took 5 s there vs 0.5 s on 4 local CPUs). The container exposes no quota, so the
+# count comes from WORKER_CPUS (Dockerfile: 4, the console's figure for the 24 GB MIG worker), else the affinity / cgroup.
 import cv2
 NCPU = min(16, product.usable_cpus())          # more threads never helped these ops; a shared host only adds contention
 torch.set_num_threads(NCPU)
@@ -52,7 +53,17 @@ try:
     _cpus = len(os.sched_getaffinity(0))
 except AttributeError:
     _cpus = os.cpu_count()
-STARTUP["system"] = {"cpus_visible": _cpus, "cpus_usable": NCPU, "torch_threads": torch.get_num_threads(),
+def _cg():
+    out = {}
+    for f in ("/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us"):
+        try:
+            out[f] = open(f).read().strip()
+        except OSError:
+            pass
+    return out
+
+
+STARTUP["system"] = {"cgroup_cpu": _cg(), "cpus_visible": _cpus, "cpus_usable": NCPU, "torch_threads": torch.get_num_threads(),
                      "cv2_threads": cv2.getNumThreads(), "product_threads": product.THREADS}
 STARTUP["total_s"] = round(time.time() - T0, 2)
 print("startup", STARTUP, flush=True)

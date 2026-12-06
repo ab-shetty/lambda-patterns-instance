@@ -9,7 +9,8 @@ ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_ENAB
 # The handler runs its own GPU self-test at start-up, so the SDK's slower fitness checks (GPU test binary, network probe,
 # benchmark) are skipped. Expandable segments: fewer allocator retries when a large new sheet's 5120/4096 features are
 # computed on the 24 GB slice next to the cached ones.
-ENV RUNPOD_SKIP_FITNESS_CHECKS=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+# WORKER_CPUS: the 24 GB MIG worker has 4 vCPUs (console) but sees all 128 host CPUs and no quota; thread pools follow this.
+ENV RUNPOD_SKIP_FITNESS_CHECKS=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True WORKER_CPUS=4
 RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 && rm -rf /var/lib/apt/lists/*
 COPY deploy/requirements.txt /tmp/requirements.txt
 RUN pip install -r /tmp/requirements.txt

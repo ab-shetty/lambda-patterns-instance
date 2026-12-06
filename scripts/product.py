@@ -35,7 +35,10 @@ EPS_FLOOR = 4.0            # scaled eps never below 4 native px: without it a 10
 def usable_cpus():
     """CPUs this process may actually use: the affinity mask, capped by a cgroup CPU quota. A container (e.g. a Runpod GPU
     slice) can see every host CPU in its affinity mask while its quota allows only a few; threads sized to the mask then
-    get the container throttled."""
+    get the container throttled. WORKER_CPUS overrides both: a Runpod 24 GB MIG worker has 4 vCPUs, sees 128 and exposes
+    no quota file."""
+    if os.environ.get("WORKER_CPUS", "").strip().isdigit():
+        return max(1, int(os.environ["WORKER_CPUS"]))
     try:
         n = len(os.sched_getaffinity(0))
     except AttributeError:
