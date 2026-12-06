@@ -3,12 +3,7 @@
 **Short answer: no, not today.** On all 50 HF14 questions, the best Gemini setup we found, Gemini 4 Neon at its lowest
 thinking level (`low`), scored **0.914 mean IoU** against our product's **0.953**. Failed requests count as failures
 (scored 0), with one automatic retry, as a production client would do.
-- **When it answers, it's competitive:** its median question is better than ours (0.965 against 0.958), and it is ahead
-  of or within 0.01 of the product on 40 of 50.
-- **One sheet holds most of the gap:** on HF14 14 it misreads which parts belong to the family and scores about 0.46 on
-  all 5 of its questions. Without that sheet it averages 0.952 against our 0.954.
-- **Low thinking beats medium:** about the same accuracy where both answered (0.916 against 0.908), 4× faster at the
-  median, half the cost, and no failures in this run against 4 at medium.
+
 
 But it took a median **18 s per box**, and one box in ten took longer than **138 s** (p90), against **1.25 s** and
 **2.95 s** for our warm Runpod endpoint: about 14× slower at the median and 47× at p90. It costs about **$0.04 per box**
