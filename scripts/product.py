@@ -32,7 +32,30 @@ EPS_FLOOR = 4.0            # scaled eps never below 4 native px: without it a 10
                            # outlines stay jagged (valfix4 1.31x, hf14fix4 1.38x vertices / label)
 
 
-THREADS = min(8, os.cpu_count() or 1)
+def usable_cpus():
+    """CPUs this process may actually use: the affinity mask, capped by a cgroup CPU quota. A container (e.g. a Runpod GPU
+    slice) can see every host CPU in its affinity mask while its quota allows only a few; threads sized to the mask then
+    get the container throttled."""
+    try:
+        n = len(os.sched_getaffinity(0))
+    except AttributeError:
+        n = os.cpu_count() or 1
+    for path in ("/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/cpu/cpu.cfs_quota_us"):
+        try:
+            parts = open(path).read().split()
+            if path.endswith("cpu.max"):
+                quota, period = parts[0], parts[1]
+            else:
+                quota, period = parts[0], open("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read().split()[0]
+            if quota not in ("max", "-1") and int(period) > 0:
+                n = min(n, max(1, int(int(quota) // int(period))))
+            break
+        except (OSError, ValueError, IndexError):
+            continue
+    return max(1, n)
+
+
+THREADS = min(8, usable_cpus())
 
 
 def _median_blur(img, k, threads=THREADS):

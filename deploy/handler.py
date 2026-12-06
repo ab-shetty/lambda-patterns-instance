@@ -24,7 +24,14 @@ import traceback
 import runpod
 import torch
 
-from segment import Segmenter
+from segment import Segmenter, product
+
+# Threads sized to the CPU quota, not to the host's 128 visible CPUs: torch defaulted to 64 threads and OpenCV to 128, and
+# the slice's quota throttled the worker (the per-sheet colour step took 5 s on the worker vs 0.5 s on 4 local CPUs).
+import cv2
+NCPU = min(16, product.usable_cpus())          # more threads never helped these ops; a shared host only adds contention
+torch.set_num_threads(NCPU)
+cv2.setNumThreads(NCPU)
 
 STARTUP = {"process_start_epoch": round(T0, 3), "imports_s": round(time.time() - T0, 2)}
 _t = time.time()
@@ -45,7 +52,8 @@ try:
     _cpus = len(os.sched_getaffinity(0))
 except AttributeError:
     _cpus = os.cpu_count()
-STARTUP["system"] = {"cpus": _cpus, "torch_threads": torch.get_num_threads()}
+STARTUP["system"] = {"cpus_visible": _cpus, "cpus_usable": NCPU, "torch_threads": torch.get_num_threads(),
+                     "cv2_threads": cv2.getNumThreads(), "product_threads": product.THREADS}
 STARTUP["total_s"] = round(time.time() - T0, 2)
 print("startup", STARTUP, flush=True)
 _FIRST = [True]
