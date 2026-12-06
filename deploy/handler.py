@@ -3,16 +3,22 @@
 Request  (`/runsync` or `/run`):  {"input": {"image_b64": "<base64 PNG/JPEG bytes>", "box": [x, y, w, h]}}
                                    box in native px of that image; optional "scales": [5120, 4096, 3072]
 Response: {"polygons": [{"outer": [[x, y], ...], "holes": [...]}, ...], "vertices": n, "size": [w, h], "box": [...],
-           "timing_s": {...}, "device": "..."}   or {"error": "..."}
+           "timing_s": {...}, "device": "...", "gpu_mem": {...}}   or {"error": "..."}
 
 The checkpoint comes from Runpod's model cache when the endpoint's Model field is set to the Hub repo (pre-downloaded on the
 host, not billed), else from the private Hub repo at start-up (HF_TOKEN in the endpoint's environment), or from CHECKPOINT=/path.
 A warm worker keeps the model and the last image's backbone features. The first job's output carries "startup_s", the worker's
-own start-up breakdown (imports, CUDA init, weights, model load)."""
+own start-up breakdown (imports, CUDA init and GPU self-test, weights, model load, SDK start to first job) and the wall-clock
+time the Python process started (`process_start_epoch`), so a client can tell how long the container took to come up.
+
+The Runpod SDK's own fitness checks are off (RUNPOD_SKIP_FITNESS_CHECKS=1 in the Dockerfile): the GPU self-test below covers
+what matters here (a CUDA context, kernels for this GPU's architecture, a bf16 matmul that returns finite numbers), and a
+failure exits the process so Runpod replaces the worker."""
 import time
 T0 = time.time()                                             # before the heavy imports
 import base64
 import os
+import sys
 import traceback
 
 import runpod
@@ -20,19 +26,34 @@ import torch
 
 from segment import Segmenter
 
-STARTUP = {"imports_s": round(time.time() - T0, 2)}
+STARTUP = {"process_start_epoch": round(T0, 3), "imports_s": round(time.time() - T0, 2)}
 _t = time.time()
-if torch.cuda.is_available():                                # CUDA context up front, so it is timed on its own
-    torch.zeros(1, device="cuda").sum().item()
+if torch.cuda.is_available():                                # CUDA context + kernel launch, timed on their own
+    try:
+        a = torch.randn(1024, 1024, device="cuda", dtype=torch.bfloat16)
+        ok = bool(torch.isfinite((a @ a).float()).all().item())
+    except Exception as e:                                   # e.g. "no kernel image is available" on a new architecture
+        print(f"GPU self-test failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        sys.exit(1)
+    if not ok:
+        print("GPU self-test failed: non-finite matmul result", file=sys.stderr, flush=True)
+        sys.exit(1)
 STARTUP["cuda_init_s"] = round(time.time() - _t, 2)
 CK = os.environ.get("CHECKPOINT")
 SEG = Segmenter(CK) if CK else Segmenter.from_hub(timings=STARTUP)
+try:
+    _cpus = len(os.sched_getaffinity(0))
+except AttributeError:
+    _cpus = os.cpu_count()
+STARTUP["system"] = {"cpus": _cpus, "torch_threads": torch.get_num_threads()}
 STARTUP["total_s"] = round(time.time() - T0, 2)
 print("startup", STARTUP, flush=True)
 _FIRST = [True]
+_SDK_START = [None]
 
 
 def handler(job):
+    t_in = time.time()
     try:
         inp = job["input"]
         data = base64.b64decode(inp["image_b64"])
@@ -42,7 +63,8 @@ def handler(job):
         kw = {"scales": tuple(int(s) for s in inp["scales"])} if inp.get("scales") else {}
         out = SEG.run(data, box, **kw)
         if _FIRST[0]:                                        # the worker's own start-up breakdown, once, on its first job
-            out["startup_s"] = dict(STARTUP, first_job_after_ready_s=round(time.time() - T0 - STARTUP["total_s"], 2))
+            out["startup_s"] = dict(STARTUP, sdk_start_to_first_job_s=round(t_in - (_SDK_START[0] or t_in), 2),
+                                    first_job_received_epoch=round(t_in, 3))
             _FIRST[0] = False
         return out
     except Exception as e:                                   # report, do not crash the worker
@@ -50,4 +72,5 @@ def handler(job):
 
 
 if __name__ == "__main__":
+    _SDK_START[0] = time.time()
     runpod.serverless.start({"handler": handler})

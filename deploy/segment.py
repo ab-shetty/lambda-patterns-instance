@@ -89,6 +89,8 @@ class Segmenter:
 
     def run(self, data, box, scales=product.SCALES):
         t, t_all = {}, time.perf_counter()
+        if self.dev.type == "cuda":
+            torch.cuda.reset_peak_memory_stats()
         key, img = self._image(data)
         h0, w0 = img.shape[:2]
         x, y, bw, bh = (int(round(v)) for v in box)
@@ -117,5 +119,11 @@ class Segmenter:
         t["total"] = round(time.perf_counter() - t_all, 3)
         polys = [{"outer": [[int(a), int(b)] for a, b in p["outer"]],
                   "holes": [[[int(a), int(b)] for a, b in h] for h in p["holes"]]} for p in polys]
-        return {"polygons": polys, "vertices": product.nverts(polys), "size": [w0, h0], "box": list(box),
-                "timing_s": t, "device": torch.cuda.get_device_name(0) if self.dev.type == "cuda" else "cpu"}
+        out = {"polygons": polys, "vertices": product.nverts(polys), "size": [w0, h0], "box": list(box),
+               "timing_s": t, "device": torch.cuda.get_device_name(0) if self.dev.type == "cuda" else "cpu"}
+        if self.dev.type == "cuda":                   # GPU memory pressure on the 24 GB slice (allocator retries are slow)
+            m = torch.cuda.memory_stats()
+            out["gpu_mem"] = {"peak_gb": round(m.get("allocated_bytes.all.peak", 0) / 2**30, 2),
+                              "reserved_gb": round(m.get("reserved_bytes.all.current", 0) / 2**30, 2),
+                              "alloc_retries": m.get("num_alloc_retries", 0), "ooms": m.get("num_ooms", 0)}
+        return out
